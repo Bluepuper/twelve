@@ -8,7 +8,9 @@ export type Snapshot = Cursor & { fromMs: number, slots: readonly Slot[] }
 export type Mutation = Cursor & { slot: Slot }
 export type MinuteBar = { startMs: number } & Omit<Bar, 'volume'>
 /** Closed, distinct UTC minute bars in one 24-hour window. */
-export type MinuteHistory = { symbol: string, bars: readonly MinuteBar[], stale: boolean }
+export type MinutePage = { symbol: string, bars: readonly MinuteBar[] }
+export type MinuteHistory = MinutePage & { stale: boolean }
+export type PageResult = 'loaded' | 'end' | 'rejected'
 export type Input = {
   setHistory(snapshot: Snapshot): boolean
   /** Closed minute context. Does not close observations or synchronize the input. */
@@ -16,7 +18,10 @@ export type Input = {
   push(event: Mutation): void
   disconnected(): void
 }
-export type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>>
+export type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>> & {
+  /** Add a day of minutes at the requested exclusive UTC boundary. */
+  setMinutePage(beforeMs: number, page: MinutePage): PageResult
+}
 export type Status = {
   state: 'loading' | 'live' | 'stale' | 'unverified'
   newGap?: readonly [number, number]
@@ -160,6 +165,9 @@ export type ChartOptions = {
    * unverified. A published minute supplies display prices when quote coverage
    * is incomplete. Inspections use only the observed slots. */
   quoteStream?: boolean
+  /** Navigation near an unloaded page in either direction.
+   * The host owns paging, request coalescing and cancellation. */
+  onHistoryEdge?(beforeMs: number): void
   onRangeChange?(summary: RangeSummary | null, reason: RangeReason): void
   onStatus?(status: Status): void
   onResync?(): void

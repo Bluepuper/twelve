@@ -324,15 +324,16 @@
   .wc-quotes .wc-key { margin-left: 0; }
 }
 /* Keep the plot in place as the crosshair moves between full quotes and gaps. */
-@container (max-width: 610px) {
+@container (max-width: 660px) {
   .wc-quotes .wc-reading {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(12, minmax(0, 1fr));
     column-gap: 4px;
   }
-  .wc-quotes .wc-reading > span { grid-row: 2; }
-  .wc-quotes .wc-reading :is(.wc-time, .wc-quality, span:nth-child(6)) { grid-row: 1; }
-  .wc-quotes .wc-reading .wc-quality { grid-column: 3 / 5; }
+  .wc-quotes .wc-reading > span { grid-row: 2; grid-column: span 3; }
+  .wc-quotes .wc-reading .wc-time { grid-row: 1; grid-column: span 5; white-space: nowrap; }
+  .wc-quotes .wc-reading span:nth-child(6) { grid-row: 1; grid-column: span 3; }
+  .wc-quotes .wc-reading .wc-quality { grid-row: 1; grid-column: span 4; }
 }
 @container (max-width: 480px) {
   .wc-toolbar { column-gap: 8px; }
@@ -357,9 +358,8 @@
   .wc-chart [data-action=go-live], .wc-segment .wc-btn { font-size: 12px; padding-inline: 7px; }
   .wc-quotes .wc-segment .wc-btn { padding-inline: 5px; }
   .wc-reading { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .wc-quotes .wc-reading { grid-template-columns: repeat(6, minmax(0, 1fr)); font-size: 12px; }
-  .wc-quotes .wc-reading > span { grid-row: auto; grid-column: span 3; }
-  .wc-quotes .wc-reading :is(.wc-time, .wc-quality, span:nth-child(6)) { grid-row: 1; grid-column: span 2; }
+  .wc-quotes .wc-reading { font-size: 12px; }
+  .wc-quotes .wc-reading > span { grid-row: auto; grid-column: span 6; }
   .wc-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 5px; }
   .wc-changes-summary { grid-row: 2; grid-column: 1 / -1; margin-left: 0; font-size: 12px; }
   .wc-changes-summary:empty { display: none; }

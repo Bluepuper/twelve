@@ -4,6 +4,7 @@ const MINUTE = 60_000
 const MINUTES = 1440
 const MAX_BYTES = 512 * 1024
 const PUBLICATION_MS = 2 * MINUTE
+const PAGE_TTL = 5 * MINUTE
 const ENDPOINT = 'https://api.twelvedata.com/time_series?' + new URLSearchParams({
   symbol: SYMBOL, interval: '1min', timezone: 'UTC', outputsize: String(MINUTES + 1),
 })
@@ -36,7 +37,7 @@ function candle(row, startMs) {
   return { startMs, open, high, low, close }
 }
 
-function parseHistory(payload, now) {
+function parseHistory(payload, now, page) {
   if (payload?.status !== 'ok' || payload.meta?.symbol !== SYMBOL || payload.meta.interval !== '1min'
     || !Array.isArray(payload.values) || payload.values.length > MINUTES + 1) return
   const first = oldestStart(now)
@@ -51,6 +52,9 @@ function parseHistory(payload, now) {
     if (!bars.has(time)) bars.set(time, bar)
   }
   if (bars.size) return [...bars.values()].sort((a, b) => a.startMs - b.startMs)
+  // An inclusive end_date can return just the already-known boundary.
+  // Unrelated rows or an error payload cannot prove that history ended.
+  if (page && payload.values.every(row => startTime(row.datetime) === end && candle(row, end))) return []
 }
 
 async function readBody(response, signal) {
@@ -78,10 +82,15 @@ async function readBody(response, signal) {
   }
 }
 
-async function requestHistory(fetchHistory, apiKey, signal, requestedAt) {
+async function requestHistory(fetchHistory, apiKey, signal, requestedAt, page) {
   let response
   try {
-    response = await fetchHistory(ENDPOINT, {
+    const endpoint = new URL(ENDPOINT)
+    if (page) {
+      const utc = new Date(requestedAt).toISOString().slice(0, 19).replace('T', ' ')
+      endpoint.searchParams.set('end_date', utc)
+    }
+    response = await fetchHistory(endpoint.href, {
       method: 'GET', headers: { Authorization: 'apikey ' + apiKey }, redirect: 'error', signal,
     })
     if (signal.aborted || response.redirected || !response.ok) {
@@ -89,11 +98,124 @@ async function requestHistory(fetchHistory, apiKey, signal, requestedAt) {
     }
     const payload = await readBody(response, signal)
     if (payload?.code === 429 && payload.status === 'error') return historyError('rate-limit')
-    return parseHistory(payload, requestedAt) ?? historyError('invalid')
+    return parseHistory(payload, requestedAt, page) ?? historyError('invalid')
   } catch {
     return historyError('provider')
   } finally {
     if (response?.body && !response.bodyUsed) void response.body.cancel().catch(() => {})
+  }
+}
+
+function startRequest(fetchHistory, apiKey, timeoutMs, time, page = false) {
+  const controller = new AbortController()
+  const interrupt = Promise.withResolvers()
+  const deadline = setTimeout(() => {
+    interrupt.resolve(historyError('timeout'))
+    controller.abort()
+  }, timeoutMs)
+  const done = Promise.race([
+    requestHistory(fetchHistory, apiKey, controller.signal, time, page), interrupt.promise,
+  ]).finally(() => clearTimeout(deadline))
+  return {
+    done,
+    cancel() { clearTimeout(deadline); interrupt.resolve(); controller.abort() },
+  }
+}
+
+// Older pages can land on a different instance from the live socket. Keep
+// their cache and request budget separate from the rolling day and its refreshes.
+export function createHistoryPages({ apiKey, fetchHistory, now = Date.now, timeoutMs = 8_000 }) {
+  const cache = new Map()
+  const flights = new Map()
+  const attempts = []
+  let limitedUntil = -Infinity
+  let closed = false
+
+  function evict(before) {
+    clearTimeout(cache.get(before).timer)
+    cache.delete(before)
+  }
+
+  function send(res, body) {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(body)
+  }
+
+  function limit(res, delayMs) {
+    res.writeHead(429, { 'Retry-After': Math.ceil(delayMs / 1000) }).end()
+  }
+
+  function start(before, time) {
+    attempts.push(time)
+    const { done, cancel } = startRequest(fetchHistory, apiKey, timeoutMs, before, true)
+    const current = { cancel, readers: new Set() }
+    flights.set(before, current)
+    void done.then(result => {
+      if (flights.get(before) !== current) return
+      flights.delete(before)
+      if (Array.isArray(result)) {
+        const body = JSON.stringify({ symbol: SYMBOL, bars: result })
+        const timer = setTimeout(() => cache.delete(before), PAGE_TTL).unref()
+        cache.set(before, { body, expires: now() + PAGE_TTL, timer })
+        if (cache.size > 8) evict(cache.keys().next().value)
+        for (const res of current.readers) send(res, body)
+      } else if (result.code === 'rate-limit') {
+        limitedUntil = now() + 5 * MINUTE
+        for (const res of current.readers) limit(res, 5 * MINUTE)
+      } else {
+        for (const res of current.readers) res.writeHead(result.code === 'timeout' ? 504 : 502).end()
+      }
+    })
+    return current
+  }
+
+  return {
+    handle(req, res) {
+      const match = /^\?before=([1-9]\d{0,12})$/.exec(req.url.slice(req.url.indexOf('?')))
+      if (!match) return res.writeHead(404).end()
+      if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end()
+      const site = req.headers['sec-fetch-site']
+      if (req.headers['x-chart-history'] !== '1' || (site && site !== 'same-origin')) {
+        return res.writeHead(403).end()
+      }
+      if (closed || !apiKey || !fetchHistory) return res.writeHead(503).end()
+      const before = Number(match[1])
+      const time = now()
+      if (before % MINUTE || before > closedBefore(time)) return res.writeHead(400).end()
+      const hit = cache.get(before)
+      if (hit && hit.expires > time) {
+        // Refresh recency without extending the lifetime of the prices.
+        cache.delete(before)
+        cache.set(before, hit)
+        return send(res, hit.body)
+      }
+      if (hit) evict(before)
+      let current = flights.get(before)
+      if (!current) {
+        // Leave room for cold history and refreshes even during rapid panning.
+        while (attempts.length && attempts[0] <= time - MINUTE) attempts.shift()
+        if (time < limitedUntil) return limit(res, limitedUntil - time)
+        if (attempts.length >= 6) return limit(res, attempts[0] + MINUTE - time)
+        current = start(before, time)
+      }
+      if (current.readers.size >= 8) return limit(res, 1000)
+      current.readers.add(res)
+      res.once('close', () => {
+        current.readers.delete(res)
+        if (!current.readers.size && flights.get(before) === current) {
+          flights.delete(before)
+          current.cancel()
+        }
+      })
+    },
+    close() {
+      closed = true
+      for (const before of cache.keys()) evict(before)
+      for (const { readers, cancel } of flights.values()) {
+        cancel()
+        for (const res of readers) res.writeHead(503).end()
+      }
+      flights.clear()
+    },
   }
 }
 
@@ -116,24 +238,12 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
   }
 
   function start(time) {
-    const controller = new AbortController()
-    const interrupt = Promise.withResolvers()
-    const deadline = setTimeout(() => {
-      interrupt.resolve(historyError('timeout'))
-      controller.abort()
-    }, timeoutMs)
-    const current = {
-      cancel() { clearTimeout(deadline); interrupt.resolve(); controller.abort() },
-      done: undefined,
-    }
+    const current = startRequest(fetchHistory, apiKey, timeoutMs, time)
     flight = current
     nextRequest = time + MINUTE
-    current.done = Promise.race([
-      requestHistory(fetchHistory, apiKey, controller.signal, time), interrupt.promise,
-    ]).then(result => {
+    current.done = current.done.then(result => {
       if (flight !== current) return
       flight = undefined
-      clearTimeout(deadline)
       clearTimeout(abandon)
       if (!result) return
       const at = now()

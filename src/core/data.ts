@@ -1,5 +1,6 @@
+import { MinutePages, type StoredMinute, type Window } from './pages.js'
 import { groupStart } from './scales.js'
-import type { Bar, Bucket, Cursor, MinuteBar, MinuteHistory, Mutation, Series, Slot, Snapshot } from './types.js'
+import type { Bar, Bucket, Cursor, MinuteHistory, MinutePage, Mutation, PageResult, Series, Slot, Snapshot } from './types.js'
 
 export const DAY = 86_400_000
 const MINUTE = 60_000
@@ -9,7 +10,7 @@ type Prices = Omit<Bar, 'volume'>
 const EMPTY = Symbol('empty')
 const MISSING = Symbol('missing')
 type StoredSlot = Bar | typeof EMPTY | typeof MISSING
-export type Update = { gaps: Gap[], touchedMs?: number }
+export type Update = { gaps: Gap[], touchedMs?: number, expiredFromMs?: number }
 
 export function validSeries(series: Series, timeframeMs: number): boolean {
   return !!series && nonempty(series.symbol) && Number.isSafeInteger(series.baseMs)
@@ -101,20 +102,22 @@ export class Data {
   readonly #displayGroups = new Map<number, Map<number, Bucket>>()
   #slots: Array<StoredSlot | undefined> = []
   #slotOrigin = 0
-  #minutes = new Map<number, MinuteBar>()
+  readonly #minutes = new Map<number, StoredMinute>()
+  readonly pages = new MinutePages()
+  readonly #paged: boolean
   #minuteFirst: number | null = null
   #minuteEnd: number | null = null
   #latestMinute: number | null = null
-  #minuteStale = false
   #origin: number | null = null
   #latest: number | null = null
   cursor: Cursor | null = null
   firstMs: number | null = null
 
-  constructor(series: Series, quoteStream = false) {
+  constructor(series: Series, quoteStream = false, paged = false) {
     this.series = { ...series }
     this.#decimals = decimalPlaces(series.tickSize)
     this.#quoteStream = quoteStream
+    this.#paged = paged
     for (const duration of DURATIONS) {
       if (duration % series.baseMs === 0) this.#groups.set(duration, new Map())
     }
@@ -127,10 +130,27 @@ export class Data {
   }
 
   get displayFirstMs(): number | null {
+    const first = this.recentFirstMs
+    return first === null ? null : this.pages.first(first)
+  }
+
+  get recentFirstMs(): number | null {
     if (this.#minuteFirst === null) return this.firstMs
     if (this.firstMs === null) return this.#minuteFirst
     const first = Math.min(this.firstMs, this.#minuteFirst)
-    return Math.max(first, this.displayFrontierMs! - DAY)
+    return Math.max(first, this.retentionStartMs)
+  }
+
+  get retentionStartMs(): number {
+    // Keep a complete recent response while quotes advance. The response
+    // itself remains capped at 1,440 rows, independent of older pages.
+    return this.displayFrontierMs! - (this.#paged ? 2 * DAY : DAY)
+  }
+
+  get liveOriginMs(): number | null { return this.#origin }
+
+  windowAt(timeMs: number): Window {
+    return this.pages.window(timeMs, { first: this.recentFirstMs!, end: this.displayFrontierMs! })
   }
 
   get lastPriceMs(): number | null {
@@ -178,6 +198,25 @@ export class Data {
   }
 
   bucket(startMs: number, duration: number): Bucket | null {
+    if (this.pages.size && startMs < this.recentFirstMs! && this.#groups.has(duration) && aligned(startMs, duration)) {
+      const page = this.pages.at(startMs)
+      const end = startMs + duration
+      if (page && end <= page.end && end <= this.recentFirstMs!) {
+        // Only fully contained buckets are immutable. Re-evaluate a seam
+        // against its two neighbors on demand, including after eviction.
+        let groups = page.groups.get(duration)
+        if (!groups) page.groups.set(duration, groups = new Map())
+        let bucket = groups.get(startMs)
+        if (!bucket) {
+          bucket = this.#aggregateDisplay(startMs, duration, page.first, page.end)
+          groups.set(startMs, bucket)
+        }
+        return bucket
+      }
+      if (page || this.pages.at(end - 1)) {
+        return this.#aggregateDisplay(startMs, duration, this.windowAt(startMs).first, this.displayFrontierMs!)
+      }
+    }
     if (this.#minutes.size) return this.#displayGroups.get(duration)?.get(startMs) ?? null
     return this.liveBucket(startMs, duration)
   }
@@ -186,32 +225,60 @@ export class Data {
     return this.#groups.get(duration)?.get(startMs) ?? null
   }
 
-  setMinutes(history: MinuteHistory): boolean {
-    if (!history || history.symbol !== this.series.symbol || MINUTE % this.series.baseMs !== 0
-      || typeof history.stale !== 'boolean' || !Array.isArray(history.bars)
-      || !history.bars.length || history.bars.length > DAY / MINUTE) return false
-    const bars: MinuteBar[] = []
-    for (const raw of history.bars) {
+  #readMinutes(page: MinutePage, stale: boolean): StoredMinute[] | null {
+    if (!page || page.symbol !== this.series.symbol || MINUTE % this.series.baseMs !== 0
+      || typeof stale !== 'boolean' || !Array.isArray(page.bars)
+      || !page.bars.length || page.bars.length > DAY / MINUTE) return null
+    const bars: StoredMinute[] = []
+    for (const raw of page.bars) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)
         || !aligned(raw.startMs, MINUTE) || !aligned(raw.startMs + MINUTE, MINUTE)
-        || 'empty' in raw || 'missing' in raw) return false
+        || 'empty' in raw || 'missing' in raw) return null
       const prices = normalizePrices(raw, this.series.tickSize)
-      if (!prices) return false
-      bars.push({ startMs: raw.startMs, ...this.#prices(prices) })
+      if (!prices) return null
+      bars.push({ startMs: raw.startMs, ...this.#prices(prices), stale })
     }
     bars.sort((a, b) => a.startMs - b.startMs)
+    if (bars.at(-1)!.startMs + MINUTE - bars[0]!.startMs > DAY) return null
+    for (let i = 1; i < bars.length; i++) if (bars[i]!.startMs === bars[i - 1]!.startMs) return null
+    return bars
+  }
+
+  setMinutes(history: MinuteHistory): boolean {
+    const bars = this.#readMinutes(history, history?.stale)
+    if (!bars) return false
     const first = bars[0]!.startMs
     const end = bars.at(-1)!.startMs + MINUTE
-    if (end - first > DAY || (this.#minuteEnd !== null && end < this.#minuteEnd)) return false
-    const next = new Map(bars.map(bar => [bar.startMs, bar]))
-    if (next.size !== bars.length) return false
-    this.#minutes = next
-    this.#minuteFirst = first
+    if (this.#minuteEnd !== null && end < this.#minuteEnd) return false
+    if (this.#paged) this.pages.anchor(first)
+    // Hold the rolling prefix only until it fills one grid day. Hand that
+    // day to the ordinary page cache instead of leaving a one-minute seam.
+    const keepFrom = this.#paged ? this.pages.boundary(first + MINUTE) - DAY : first
+    const preserve = this.#paged && this.#minuteFirst !== null && this.#minuteFirst <= keepFrom && this.#minuteEnd! >= first
+    if (preserve && this.#minuteFirst! < keepFrom) this.#archiveDay(keepFrom)
+    for (const t of this.#minutes.keys()) if (!preserve || t < keepFrom || t >= first) this.#minutes.delete(t)
+    for (const bar of bars) this.#minutes.set(bar.startMs, bar)
+    this.#minuteFirst = preserve ? keepFrom : first
     this.#minuteEnd = end
-    this.#minuteStale = history.stale
     this.#trimMinutes()
     this.#rebuildDisplay()
     return true
+  }
+
+  setMinutePage(beforeMs: number, page: MinutePage): PageResult {
+    const recent = this.recentFirstMs
+    if (recent === null || !aligned(beforeMs, MINUTE) || !aligned(beforeMs - DAY, MINUTE)
+      || beforeMs > this.pages.boundary(recent) || beforeMs !== this.pages.boundary(beforeMs)
+      || this.pages.at(beforeMs - 1)) return 'rejected'
+    // A page can extend the current region in either direction. Reject
+    // unrelated or late responses rather than creating a detached region.
+    if (beforeMs !== this.pages.boundary(recent) && !this.pages.at(beforeMs)
+      && !this.pages.at(beforeMs - DAY - 1)) return 'rejected'
+    if (page?.symbol === this.series.symbol && Array.isArray(page.bars) && !page.bars.length) return 'end'
+    const bars = this.#readMinutes(page, false)
+    if (!bars || bars[0]!.startMs < beforeMs - DAY || bars.at(-1)!.startMs >= beforeMs) return 'rejected'
+    this.pages.add(beforeMs, bars)
+    return 'loaded'
   }
 
   replace(snapshot: Snapshot): Update | null {
@@ -274,7 +341,7 @@ export class Data {
 
     const oldFirst = this.firstMs!
     const oldEnd = old.closedBeforeMs
-    const oldDisplayFirst = this.displayFirstMs!
+    const oldDisplayFirst = this.recentFirstMs!
     const oldDisplayEnd = this.displayFrontierMs!
     const first = Math.max(this.#origin!, end - DAY)
     const gaps: Gap[] = []
@@ -323,27 +390,43 @@ export class Data {
       }
       for (const t of dirty) groups.set(t, this.#aggregate(t, duration))
     }
-    if (this.#minutes.size) this.#updateDisplay(oldDisplayFirst, oldDisplayEnd, oldEnd, end, touchedMs)
-    return { gaps, touchedMs }
+    if (this.#minutes.size) this.#updateDisplay(oldDisplayFirst, oldDisplayEnd, oldFirst, oldEnd, end, touchedMs)
+    return { gaps, touchedMs, expiredFromMs: first > oldFirst ? oldFirst : undefined }
+  }
+
+  #archiveDay(end: number): void {
+    if (this.#minuteFirst! > end - DAY || this.#minuteEnd! < end) return
+    const rows = [...this.#minutes.values()].filter(bar => bar.startMs >= end - DAY && bar.startMs < end)
+    this.pages.add(end, rows)
   }
 
   #trimMinutes(): void {
     if (this.#minuteFirst === null) return
-    const cutoff = this.displayFrontierMs! - DAY
+    let cutoff = this.retentionStartMs
     if (this.#minuteFirst >= cutoff) return
-    this.#minuteFirst = null
-    for (const start of this.#minutes.keys()) {
-      if (start >= cutoff) { this.#minuteFirst = start; break }
-      this.#minutes.delete(start)
+    // A live second can cross the grid boundary ahead of the next refresh.
+    // Transfer the outgoing day before trimming any of its prices.
+    if (this.#paged) {
+      const end = this.pages.boundary(this.#minuteFirst + MINUTE)
+      this.#archiveDay(end)
+      cutoff = Math.max(cutoff, end)
     }
-    if (this.#minuteFirst === null) this.#minuteEnd = null
+    if (this.#minuteEnd! - MINUTE < cutoff) {
+      this.#minutes.clear()
+      this.#minuteFirst = this.#minuteEnd = null
+      return
+    }
+    while (this.#minuteFirst < cutoff || !this.#minutes.has(this.#minuteFirst)) {
+      this.#minutes.delete(this.#minuteFirst)
+      this.#minuteFirst += MINUTE
+    }
   }
 
   #rebuildDisplay(): void {
     this.#displayGroups.clear()
     this.#latestMinute = null
     if (!this.#minutes.size) return
-    const first = this.displayFirstMs!
+    const first = this.recentFirstMs!
     const end = this.displayFrontierMs!
     for (const duration of this.#groups.keys()) {
       const groups = new Map<number, Bucket>()
@@ -364,10 +447,11 @@ export class Data {
     }
   }
 
-  #updateDisplay(oldFirst: number, oldEnd: number, oldLiveEnd: number, liveEnd: number, touchedMs?: number): void {
+  #updateDisplay(oldFirst: number, oldEnd: number, oldLiveFirst: number, oldLiveEnd: number,
+    liveEnd: number, touchedMs?: number): void {
     this.#trimMinutes()
     if (!this.#minutes.size) { this.#displayGroups.clear(); this.#latestMinute = null; return }
-    const first = this.displayFirstMs!
+    const first = this.recentFirstMs!
     const end = this.displayFrontierMs!
     for (const [duration, groups] of this.#displayGroups) {
       const dirty = new Set<number>()
@@ -376,6 +460,13 @@ export class Data {
         if (first >= oldEnd) groups.clear()
         else for (let t = groupStart(oldFirst, duration); t < boundary; t += duration) groups.delete(t)
         dirty.add(boundary)
+      }
+      // The live ring can expire underneath retained minute history. Remove
+      // old quote counts and fall back to the published minute, or a real gap.
+      if (this.firstMs! > oldLiveFirst) {
+        for (let t = groupStart(Math.max(first, oldLiveFirst), duration); t < this.firstMs! && t < oldLiveEnd; t += duration) {
+          dirty.add(t)
+        }
       }
       if (touchedMs !== undefined && touchedMs >= first) dirty.add(groupStart(touchedMs, duration))
       if (liveEnd > oldLiveEnd) {
@@ -403,12 +494,14 @@ export class Data {
     let forming = end > frontier
     let sparse = false
     let hasHistory = false
+    let stale = false
     let hasLive = false
     let bar: Bar | null = null
     for (let t = groupStart(Math.max(startMs, first), MINUTE); t < Math.min(end, frontier); t += MINUTE) {
       let live = this.liveBucket(t, MINUTE)
       if (live && t < first && first > this.firstMs!) live = this.#aggregate(t, MINUTE, first)
-      const historical = live?.state === 'complete' ? undefined : this.#minutes.get(t)
+      const historical = live?.state === 'complete' ? undefined : t < this.recentFirstMs!
+        ? this.pages.at(t)?.minutes.get(t) : this.#minutes.get(t)
       // A sparse quote snapshot can contain only a few seconds of a closed
       // minute. Use the published OHLC as a unit and keep evidence separate.
       const published = this.#quoteStream && historical
@@ -421,7 +514,10 @@ export class Data {
       const prices = observed ?? historical
       if (!prices) continue
       if (observed) hasLive = true
-      else hasHistory = true
+      else {
+        hasHistory = true
+        stale ||= historical!.stale
+      }
       const volume = observed?.volume ?? 0
       if (!bar) {
         const { open, high, low, close } = prices
@@ -445,7 +541,7 @@ export class Data {
     }
     if (hasHistory) {
       result.history = hasLive ? 'mixed' : 'only'
-      result.stale = this.#minuteStale
+      result.stale = stale
     }
     return result
   }

@@ -19,6 +19,7 @@ function connection(delegate: SeriesInput | null) {
   const input: SeriesInput = {
     setHistory: snapshot => delegate?.setHistory(snapshot) ?? false,
     setMinutes: history => delegate?.setMinutes(history) ?? false,
+    setMinutePage: (beforeMs, page) => delegate?.setMinutePage(beforeMs, page) ?? 'rejected',
     push: event => delegate?.push(event),
     disconnected: () => delegate?.disconnected(),
   }
@@ -94,7 +95,7 @@ export class ChartState {
     const removed = !same && !!this.#detail?.seen
     const rangeRemoved = !same && this.#range !== null
     if (!same) {
-      this.#data = new Data(series, this.#options.quoteStream === true)
+      this.#data = new Data(series, this.#options.quoteStream === true, !!this.#options.onHistoryEdge)
       this.#changes = new Changes()
       this.#selectedMs = this.#rangeDraftMs = null
       this.#candleCache = undefined
@@ -149,6 +150,7 @@ export class ChartState {
         if (!valid()) return false
         const prior = capture(this.#data!)
         if (!this.#data!.setMinutes(history)) return false
+        this.#prunePages()
         this.#earliestMs = Math.min(this.#earliestMs, this.firstMs!)
         this.#changes.commit(this.#data!, prior, 'history')
         this.#candleCache = undefined
@@ -158,6 +160,22 @@ export class ChartState {
         this.#changed()
         if (reason && valid()) this.#notifyRange(reason)
         return true
+      },
+      setMinutePage: (beforeMs, page) => {
+        if (!valid()) return 'rejected'
+        const first = this.firstMs
+        const result = this.#data!.setMinutePage(beforeMs, page)
+        if (result !== 'loaded') return result
+        // Pages establish a baseline. Keep the live cursor, viewport and
+        // evidence untouched, including when the user reverses direction.
+        this.#prunePages()
+        this.#earliestMs = Math.min(this.#earliestMs, this.firstMs!)
+        this.#candleCache = undefined
+        const reason = this.#range && this.#range.startMs < beforeMs && this.#range.endMs > beforeMs - DAY
+          ? this.#refreshRange(first) : null
+        this.#changed()
+        if (reason && valid()) this.#notifyRange(reason)
+        return result
       },
       push: event => {
         if (!valid()) return
@@ -179,6 +197,7 @@ export class ChartState {
   }
 
   #onCommit(update: Update, history: boolean): boolean {
+    this.#prunePages()
     this.#candleCache = undefined
     if (this.#selectedMs !== null && this.#selectedMs + this.#timeframeMs <= this.firstMs!) this.#selectedMs = null
     this.#view = this.#clamp(this.#view)
@@ -219,7 +238,8 @@ export class ChartState {
       const touched = t !== undefined && startMs <= t && t < endMs
       const advanced = oldEnd !== this.frontierMs && oldEnd! < endMs && this.frontierMs! > startMs
       const trimmed = oldFirst !== first && first > startMs
-      if (!touched && !advanced && !trimmed) return null
+      const expired = update.expiredFromMs !== undefined && update.expiredFromMs < endMs && this.liveFirstMs! > startMs
+      if (!touched && !advanced && !trimmed && !expired) return null
     }
     const next = measure(this.#data!, startMs, endMs, !!this.#options.quoteStream, this.#earliestMs)
     // The measured fields can stay identical even when the order of hits reverses.
@@ -234,11 +254,13 @@ export class ChartState {
     const startMs = Math.min(a, b)
     const endMs = Math.max(a, b)
     if (startMs === endMs || endMs - startMs > DAY) throw new RangeError('Choose distinct boundaries up to one day apart.')
-    if (this.firstMs === null || endMs <= this.firstMs || startMs >= this.displayFrontierMs!) {
+    const window = this.firstMs === null ? null : this.#data!.windowAt((startMs + endMs) / 2)
+    if (!window || endMs <= window.first || startMs >= window.end) {
       throw new RangeError('Choose a range overlapping displayed history.')
     }
     this.#range = measure(this.#data!, startMs, endMs, !!this.#options.quoteStream, this.#earliestMs)
     this.#rangeDraftMs = null
+    this.#prunePages()
     this.#changed()
     this.#notifyRange('set')
   }
@@ -250,6 +272,7 @@ export class ChartState {
     if (!active && this.#rangeDraftMs === null) return
     this.#rangeDraftMs = null
     this.#range = null
+    this.#prunePages()
     this.#changed()
     if (active) this.#notifyRange('clear')
   }
@@ -258,6 +281,7 @@ export class ChartState {
     if (ms !== null) boundary(ms, this.#data)
     if (ms === this.#rangeDraftMs) return
     this.#rangeDraftMs = ms
+    this.#prunePages()
     this.#changed()
   }
 
@@ -279,6 +303,7 @@ export class ChartState {
     if (!this.bucket(startMs)) throw new RangeError('Choose an interval in displayed history.')
     this.#detail = null
     this.#selectedMs = startMs
+    this.#prunePages()
     this.#candleCache = undefined
     this.#changed()
   }
@@ -368,6 +393,7 @@ export class ChartState {
   clearSelection(): void {
     if (this.#detail?.seen || this.#selectedMs === null) return
     this.#selectedMs = null
+    this.#prunePages()
     this.#candleCache = undefined
     this.#detail = null
     this.#changed()
@@ -377,10 +403,21 @@ export class ChartState {
     return { leftMs: 0, spanMs: this.#initialCount * this.#timeframeMs, following: true }
   }
 
-  #clamp(view: Viewport): Viewport {
-    const first = this.firstMs
+  #prunePages(): void {
+    if (!this.#data?.pages.overCapacity) return
+    const keep = []
+    if (this.#range) keep.push({ first: this.#range.startMs, end: this.#range.endMs })
+    if (this.#selectedMs !== null) keep.push({ first: this.#selectedMs, end: this.#selectedMs + this.#timeframeMs })
+    if (this.#rangeDraftMs !== null) keep.push({ first: this.#rangeDraftMs, end: this.#rangeDraftMs + 1 })
+    this.#data.pages.prune(this.#view, keep)
+  }
+
+  #clamp(view: Viewport, anchor = view.leftMs + view.spanMs / 2): Viewport {
     const frontier = this.displayFrontierMs
-    return first === null || frontier === null ? view : clampView(view, this.#timeframeMs, first, frontier)
+    if (frontier === null) return view
+    const { first, end } = this.#data!.windowAt(view.following ? frontier : anchor)
+    return clampView({ ...view, spanMs: Math.min(view.spanMs, DAY + 3 * this.#timeframeMs) },
+      this.#timeframeMs, first, end)
   }
 
   fit(count: number): void {
@@ -411,16 +448,34 @@ export class ChartState {
     if (!Number.isFinite(dx) || !Number.isFinite(width) || width <= 0 || this.displayFrontierMs === null) return
     this.#initialFit = false
     const { leftMs, spanMs } = this.#view
-    this.#view = this.#clamp({ leftMs: leftMs - dx * spanMs / width, spanMs, following: false })
+    this.#view = this.#clamp({ leftMs: leftMs - dx * spanMs / width, spanMs, following: false }, leftMs + spanMs / 2)
     this.#changed()
+    if (dx !== 0) this.requestHistory(dx > 0)
   }
 
   zoom(oldX: number, newX: number, factor: number, width: number): void {
-    const frontier = this.displayFrontierMs
-    if (![oldX, newX, factor, width].every(Number.isFinite) || factor <= 0 || width <= 0 || frontier === null) return
+    if (![oldX, newX, factor, width].every(Number.isFinite) || factor <= 0 || width <= 0 || this.displayFrontierMs === null) return
     this.#initialFit = false
-    this.#view = zoomView(this.#view, this.#timeframeMs, this.firstMs!, frontier, oldX, newX, factor, width)
+    const { leftMs, spanMs } = this.#view
+    const { first, end } = this.#data!.windowAt(leftMs + spanMs / 2)
+    const capped = Math.min(factor, (DAY + 3 * this.#timeframeMs) / spanMs)
+    this.#view = zoomView(this.#view, this.#timeframeMs, first, end, oldX, newX, capped, width)
     this.#changed()
+    if (factor > 1 || oldX !== newX) this.requestHistory(newX >= oldX)
+  }
+
+  // Navigation is the only trigger. On the way back, request the page
+  // ending one day after the loaded edge, or at the next resident region.
+  requestHistory(earlier: boolean): void {
+    if (!this.#options.onHistoryEdge || this.displayFrontierMs === null || 60_000 % this.series!.baseMs) return
+    const { leftMs, spanMs } = this.#view
+    const { first, end } = this.#data!.windowAt(leftMs + spanMs / 2)
+    const margin = Math.min(spanMs / 4, DAY / 12)
+    if (earlier && leftMs - groupStart(first, this.#timeframeMs) <= margin) {
+      this.#options.onHistoryEdge(this.#data!.pages.boundary(first))
+    } else if (!earlier && end < this.displayFrontierMs && end - leftMs - spanMs <= margin) {
+      this.#options.onHistoryEdge(end + DAY)
+    }
   }
 
   locate(ms: number): void {

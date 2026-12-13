@@ -1,6 +1,6 @@
 import { init } from '../dist/chart.js'
 import { mountQuotePrice } from './quote-price.js'
-import { openQuotes, QUOTES, streamConnection } from './reference-feed.js'
+import { historyPager, openQuotes, QUOTES, streamConnection } from './reference-feed.js'
 
 // Keep only 60 counts for the activity display. No prices from this preview
 // feed into the chart. The relay sends closed minutes and observations separately.
@@ -107,6 +107,17 @@ export function mountQuotes(element, { endpoint, hosted = false } = {}) {
   let hasHistory = false
   let staleHistory = false
   let historyProblem = ''
+  let pageNotice = ''
+  let exploring = false
+  let input
+  const pages = historyPager({
+    endpoint,
+    notice(message) {
+      if (!exploring || message === pageNotice) return
+      pageNotice = message
+      sync()
+    },
+  })
 
   function sync() {
     disconnect.hidden = offline || stopped
@@ -125,12 +136,15 @@ export function mountQuotes(element, { endpoint, hosted = false } = {}) {
       : receiving ? 'A later provider timestamp closes the first second.'
       : hasHistory ? 'Showing closed minutes while we wait for a live quote.'
       : 'Waiting for the first BTC/USD quote from Twelve Data.'
-    notice.textContent = context + live
+    notice.textContent = context + (offline || problem || stopped ? live : pageNotice || live)
   }
 
   const connection = streamConnection(QUOTES, {
     feed: (series, options) => openQuotes(series, { ...options, endpoint }),
-    setSeries: series => chart.setSeries(series),
+    setSeries(series) {
+      input = chart.setSeries(series)
+      return input
+    },
     history(stale) {
       hasHistory = true
       staleHistory = stale
@@ -177,13 +191,31 @@ export function mountQuotes(element, { endpoint, hosted = false } = {}) {
   const chart = init(element('chart'), {
     timeframeMs: 60_000,
     quoteStream: true,
+    async onHistoryEdge(beforeMs) {
+      if (offline || stopped || rejected || (!hasHistory && !historyProblem)) return
+      exploring = true
+      if (await pages.load(beforeMs, input) === 'loaded' && !hasHistory && !signal.aborted) {
+        hasHistory = true
+        historyProblem = ''
+        sync()
+      }
+    },
+    onDraw({ following }) {
+      if (following && exploring) {
+        exploring = false
+        pageNotice = ''
+        sync()
+      }
+    },
     onResync() {
+      pages.cancel()
       ready = receiving = false
       problem ||= 'Connection interrupted.'
       sync()
       connection.resync()
     },
     onDestroy() {
+      pages.cancel()
       controls.abort()
       connection.destroy()
     },

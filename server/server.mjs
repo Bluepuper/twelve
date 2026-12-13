@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { extname, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readApiKey } from './credentials.mjs'
+import { createHistoryPages } from './history.mjs'
 import { createReplay } from './replay.mjs'
 import { acceptSocket } from './socket.mjs'
 import { createStream } from './twelve.mjs'
@@ -40,6 +41,7 @@ export async function startServer({
   // Programmatic callers (including regression tests) are offline by default.
   // A substituted socket never enables an external history fetch implicitly.
   const stream = createStream(apiKey, openSocket, { fetchHistory, now, historyTimeoutMs, historyIdleMs })
+  const pages = createHistoryPages({ apiKey, fetchHistory, now, timeoutMs: historyTimeoutMs })
   function remove(id) {
     const session = sessions.get(id)
     if (!session) return
@@ -66,6 +68,7 @@ export async function startServer({
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; "
       + "img-src 'self' data:; frame-ancestors 'self'; frame-src 'self'; base-uri 'none'; "
       + "form-action 'none'; connect-src 'self' ws://" + req.headers.host)
+    if (req.url.startsWith('/twelve?')) return pages.handle(req, res)
     if (req.method === 'GET' || req.method === 'HEAD') {
       if (url.pathname === '/config') {
         return res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -168,6 +171,7 @@ export async function startServer({
   return {
     origin: 'http://' + boundHost,
     async close() {
+      pages.close()
       stream.close()
       for (const id of sessions.keys()) remove(id)
       for (const peer of peers) peer.destroy()

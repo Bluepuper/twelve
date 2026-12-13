@@ -1,4 +1,5 @@
 import { createServer } from 'node:http'
+import { createHistoryPages } from './history.mjs'
 import { validKey } from './key-format.mjs'
 import { acceptSocket } from './socket.mjs'
 import { createStream } from './twelve.mjs'
@@ -19,11 +20,14 @@ export function createHostedServer({
   // Each warm instance shares the existing viewer limit, subscription,
   // reconnect budget and history cache. HTTP checks never start the feed.
   const stream = createStream(key, openSocket, { fetchHistory, now })
+  const pages = createHistoryPages({ apiKey: key, fetchHistory, now })
   const server = createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
-    if (req.url !== path) return res.writeHead(404).end()
+    const page = req.url.startsWith(path + '?')
+    if (req.url !== path && !page) return res.writeHead(404).end()
     if (!sameOrigin(req)) return res.writeHead(403).end()
+    if (page) return pages.handle(req, res)
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return res.writeHead(405, { Allow: 'GET, HEAD' }).end()
     }
@@ -49,5 +53,6 @@ export function createHostedServer({
     stream.add(peer)
   })
   server.on('close', stream.close)
+  server.on('close', pages.close)
   return server
 }

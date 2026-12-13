@@ -19,7 +19,8 @@ type Cursor = { symbol: string, epoch: string, seq: number, closedBeforeMs: numb
 type Snapshot = Cursor & { fromMs: number, slots: readonly Slot[] }
 type Mutation = Cursor & { slot: Slot }
 type MinuteBar = { startMs: number } & Omit<Bar, 'volume'>
-type MinuteHistory = { symbol: string, bars: readonly MinuteBar[], stale: boolean }
+type MinutePage = { symbol: string, bars: readonly MinuteBar[] }
+type MinuteHistory = MinutePage & { stale: boolean }
 type Input = {
   setHistory(snapshot: Snapshot): boolean
   setMinutes?(history: MinuteHistory): boolean
@@ -37,6 +38,7 @@ type Inspection = { upper: Hit, lower: Hit, provisionalOpen: boolean } & (
 )
 declare function init(host: HTMLElement, options: {
   timeframeMs: number
+  onHistoryEdge?(beforeMs: number): void
   onRangeChange?(summary: RangeSummary | null, reason: RangeReason): void
   onStatus?(status: Status): void
   onResync?(): void
@@ -55,7 +57,9 @@ declare function init(host: HTMLElement, options: {
   resize(): void
   destroy(): void
 }
-type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>>
+type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>> & {
+  setMinutePage(beforeMs: number, page: MinutePage): 'loaded' | 'end' | 'rejected'
+}
 ```
 
 The vanilla demo supplies `openFeed`. It waits for the requested delay, delivers a snapshot asynchronously before live events and returns an idempotent disposer immediately.
@@ -94,11 +98,11 @@ function onLayout() { chart.resize() }
 function unmount() { chart.destroy() }
 ```
 
-Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and both selections. Changing any of them clears data, draft, measurement, candle selection and change records. Invalidated handles ignore callbacks and return false from both history methods. The original `Chart` and `Input` types still accept existing wrappers. The concrete chart from `init` exposes `ChartWithRange`, which extends `ChartWithMinutes`, and returns a `SeriesInput` with `setMinutes` available directly.
+Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and both selections. Changing any of them clears data, draft, measurement, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithRange`, which extends `ChartWithMinutes`, and returns a `SeriesInput` with `setMinutes` and `setMinutePage`.
 
 ## Closed minute context
 
-For a series whose base divides one minute, a host can send a complete set of closed UTC minutes with `input.setMinutes({ symbol, bars, stale })` on either side of the live snapshot. Each price must align with the series tick. Supply one bar per available opening time and omit gaps. The host determines which minutes have closed. The core validates and copies up to 1,440 unique minutes spanning at most one day. A malformed set or a regressing minute end returns false atomically. A successful refresh replaces only the minute context.
+For a series whose base divides one minute, a host can send a complete set of closed UTC minutes with `input.setMinutes({ symbol, bars, stale })` on either side of the live snapshot. Each price must align with the series tick. Supply one bar per available opening time and omit gaps. The host determines which minutes have closed. The core validates and copies up to 1,440 unique minutes spanning at most one day. A malformed set or a regressing minute end returns false atomically. With paging enabled, a refresh replaces the minutes within its bounds and retains older pages.
 
 The chart can draw, pan and zoom as soon as either source supplies data. The displayed time range includes both. `onDraw.frontierMs` and `onStatus` describe only the live evidence stream. Before that stream synchronizes, a chart can display prices with a null live frontier. The `minutes` and `history-error` messages on `/twelve` never reset retries or satisfy a heartbeat.
 
@@ -115,6 +119,18 @@ In quote mode the chart distinguishes missing minutes from unobserved seconds. *
 Historical and mixed candles support ordinary inspection, including UTC bounds, available prices, source, freshness and coverage. They cannot start a new level inspection or pin. A live pin saved before an overlap keeps its original time bounds, and both versions of its inspection use only observation slots. Only an advancing live frontier can close live candles or expire the pin through retention.
 
 With a saved quote pin, the displayed candle and its underlying observations can change independently. A published minute can supply the range prices while the pin still reports an earlier set of received quotes. The inspector labels the pinned values and distinguishes the latest accepted change to those observations from a history refresh. A correction in the observations alone cannot alter the published OHLC or add quote counts to the range.
+
+## Paging through history
+
+Set `onHistoryEdge(beforeMs)` to request a page as navigation approaches either edge of the loaded window. The callback gives the exclusive UTC minute boundary of the requested day, even when panning back toward live prices. The host coalesces repeated gestures, cancels obsolete requests and handles empty pages and retries. The initial fit, a live tick and a timeframe switch do not request older prices.
+
+The [quote host](../demo/quotes.js) fetches `GET /twelve?before=<ms>` locally or `GET /api/twelve?before=<ms>` on the hosted site, with the header `X-Chart-History: 1`. A successful response contains `{ symbol, bars }`. An empty array ends paging. A failed request leaves live delivery and the current chart intact.
+
+Pass the response to `input.setMinutePage(beforeMs, page)` on the handle that requested it. All rows must fall in `[beforeMs − 86_400_000, beforeMs)`. An invalid page or an obsolete handle returns `'rejected'` without changing the chart. An empty page returns `'end'`. A successful load returns `'loaded'` and preserves the UTC position, span and follow state.
+
+The chart keeps up to one day in view and four nearby pages in memory. Each page owns its minute prices and caches 1m, 5m and 15m candles as they are read. Evicting the farthest unused page releases all of them. A measurement, draft or selected candle can keep its pages beyond that budget. Revisiting an evicted page requests it again.
+
+**Go live** uses a separate recent window. Page boundaries stay fixed as the latest day refreshes. The chart keeps the minutes between the previous page boundary and the latest day until they form a full page, then moves that page into the same bounded cache. This avoids requesting nearly identical days when the live feed advances by a few minutes. Live observation retention and the maximum measurement duration remain one day.
 
 ## Recovery and coverage
 

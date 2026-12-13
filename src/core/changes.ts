@@ -7,6 +7,7 @@ import type { Bucket, CandleChange, ChangeValue, Evidence, Slot, Snapshot } from
 type Groups<T> = Map<number, Map<number, T>>
 type Before = {
   first: number | null
+  liveFirst: number | null
   parents: Groups<Bucket>
   slots: Slot[]
 }
@@ -22,12 +23,13 @@ function equivalent(old: Slot, raw: Slot, tickSize: number): boolean {
 /** The store replaces aggregates rather than mutating them. Retain just those
  * references for a commit. A push needs at most one bucket per timeframe. */
 export function capture(data: Data, touchedMs?: number): Before {
-  const first = data.displayFirstMs
+  const first = data.recentFirstMs
+  const liveFirst = data.firstMs
   const parents: Groups<Bucket> = new Map()
   const slots: Slot[] = []
   // Before validation, even an apparent timestamp may be an arbitrary JSON
   // value. Leave bad mutations to Data.push, which ignores retransmits first.
-  if (touchedMs !== undefined && !Number.isSafeInteger(touchedMs)) return { first, parents, slots }
+  if (touchedMs !== undefined && !Number.isSafeInteger(touchedMs)) return { first, liveFirst, parents, slots }
   if (first !== null) {
     for (const duration of DURATIONS) {
       if (duration % data.series.baseMs !== 0) continue
@@ -45,7 +47,7 @@ export function capture(data: Data, touchedMs?: number): Before {
       if (slot) slots.push(slot)
     }
   }
-  return { first, parents, slots }
+  return { first, liveFirst, parents, slots }
 }
 
 /** Compare overlapping accepted slots before replacement. Keep only possible
@@ -53,7 +55,8 @@ export function capture(data: Data, touchedMs?: number): Before {
  * At the same epoch and sequence the frontier may advance, but previously
  * accepted overlapping contents must still match. */
 export function captureSnapshot(data: Data, snapshot: Snapshot): Before | null {
-  if (!snapshot || !Array.isArray(snapshot.slots) || snapshot.slots.length > DAY / data.series.baseMs) return null
+  if (!snapshot || !Number.isSafeInteger(snapshot.fromMs) || !Array.isArray(snapshot.slots)
+    || snapshot.slots.length > DAY / data.series.baseMs) return null
   const old = data.cursor
   const before = capture(data)
   if (!old) return before
@@ -132,14 +135,27 @@ export class Changes {
   }
 
   commit(data: Data, prior: Before, via: CandleChange['via']): void {
-    const first = data.displayFirstMs
+    const first = data.recentFirstMs
     if (first === null || prior.first === null) return
     if (prior.first < first) {
       for (const [duration, groups] of this.#groups) {
-        if (first - prior.first >= DAY) groups.clear()
+        if (first - prior.first >= 2 * DAY) groups.clear()
         else for (let t = groupStart(prior.first, duration); t <= first; t += duration) {
           const record = groups.get(t)
           if (record && record.startMs < first) groups.delete(t)
+        }
+      }
+    }
+    const expired = prior.liveFirst !== null && data.firstMs! > prior.liveFirst
+    if (expired) {
+      // Retained OHLC can outlive the observations it replaced. Retire old
+      // quote comparisons, including parent prices that used those slots.
+      const end = Math.min(data.firstMs!, prior.liveFirst! + DAY)
+      for (const [duration, groups] of this.#groups) {
+        for (let t = groupStart(Math.max(first, prior.liveFirst!), duration); t < end; t += duration) {
+          const record = groups.get(t)
+          if (record && (record.via !== 'history' || [record.parentBefore, record.parentAfter]
+            .some(value => typeof value === 'object' && value.volume !== null))) groups.delete(t)
         }
       }
     }
@@ -172,6 +188,8 @@ export class Changes {
     const minutes = prior.parents.get(MINUTE)
     if (minutes) for (const [startMs, old] of minutes) {
       if (startMs < first) continue
+      // Falling back to published prices through expiry is not a correction.
+      if (expired && startMs < data.firstMs! && startMs + MINUTE > prior.liveFirst!) continue
       const next = data.bucket(startMs, MINUTE)
       if (!next || (!old.history && !next.history)) continue
       const before = aggregate(old)

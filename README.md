@@ -32,7 +32,9 @@ From the repository root, run `npm run setup:key` in a terminal. Paste the key a
 
 Run `npm run demo` and open [BTC/USD](http://127.0.0.1:4173/demo/#twelve). Restart the local server after updating its code. The [trial](https://support.twelvedata.com/en/articles/5335783-trial) allows one upstream WebSocket connection. Disconnect live viewers before running either authenticated check and run the checks separately.
 
-The first viewer starts one [time series request](https://twelvedata.com/docs/market-data/time-series) and one [price subscription](https://twelvedata.com/docs/websocket/websocket-getting-started) in parallel. The chart draws closed minutes as soon as they arrive. Pan back up to a day, move the crosshair to read prices, or switch to 5m or 15m. The chart calculates those intervals locally. In the [measured run](evidence/history/README.md), 57 candles appeared in **2.346 s cold** and **77 ms warm**, before the first quote on either page.
+The first viewer starts one [time series request](https://twelvedata.com/docs/market-data/time-series) and one [price subscription](https://twelvedata.com/docs/websocket/websocket-getting-started) in parallel. The chart draws the latest 24 hours of closed minutes as soon as they arrive. In the [measured run](evidence/history/README.md), 57 candles appeared in **2.346 s cold** and **77 ms warm**, before the first quote on either page.
+
+**Explore older prices.** Drag the chart to the right, scroll horizontally toward earlier times or press Page Up. Near the oldest candle the chart loads the preceding 24 hours automatically, keeping your position and zoom. Continue panning as far back as the provider has data. Switching to 5m or 15m reuses the same minutes. **Go live** returns to the latest prices. The chart shows up to one day at a time.
 
 The [price and arrival preview](evidence/design/live-quotes.png) updates with each quote. Many quotes can share one provider timestamp for about a minute. Only a later timestamp closes a second. The chart rounds prices to cents and counts received quotes. Live coverage remains unverified.
 
@@ -40,9 +42,15 @@ The [price and arrival preview](evidence/design/live-quotes.png) updates with ea
 
 ### History requests and recovery
 
-The server requests 1,441 one-minute UTC rows to allow for a forming candle. It keeps up to 1,440 distinct closed minutes in memory and ignores trade volume. The key travels in the [authorization header](https://twelvedata.com/docs/introduction/libraries) to a fixed destination. Redirects are rejected. Replay and unconfigured sessions stay on loopback.
+The server requests 1,441 one-minute UTC rows to allow for a forming candle or an overlapping page boundary. It keeps up to 1,440 distinct closed minutes per page and ignores trade volume. The key travels in the [authorization header](https://twelvedata.com/docs/introduction/libraries) to a fixed destination. Redirects are rejected. Replay and unconfigured sessions stay on loopback.
 
-Tabs share the request, cache and live subscription. On a join, the server sends usable cached prices immediately. It allows [two minutes for publication](https://support.twelvedata.com/en/articles/5203307-data-delays) before marking older results stale and refreshing on demand. A fresh join or timeframe change costs zero additional REST requests. There is no polling. Requests have an eight-second deadline and a 512 KiB limit. Further attempts require a viewer joining after a one-minute cooldown, extended to five minutes on rate limiting. The last departure closes the upstream socket. Pending history has a one-second grace period for reloads, with one early replacement per minute after cancellation.
+Tabs share the request, cache and live subscription. On a join, the server sends usable cached prices immediately. It allows [two minutes for publication](https://support.twelvedata.com/en/articles/5203307-data-delays) before marking older results stale and refreshing on demand. A fresh join or timeframe change costs zero additional REST requests. There is no polling.
+
+All provider history requests have an eight-second deadline and a 512 KiB limit. The latest day has a one-minute cooldown, extended to five minutes on rate limiting. The last departure closes the upstream socket. Pending initial history has a one-second grace period for reloads, with one early replacement per minute after cancellation.
+
+The browser keeps up to four nearby 24-hour pages in addition to the recent prices used by **Go live**. When the cache fills, it drops the farthest unused page. An active selection can keep its own pages available. Revisiting an evicted page fetches it again in either direction. The live subscription stays open while you browse.
+
+Each page request uses [`end_date`](https://support.twelvedata.com/en/articles/5214728-getting-historical-data) and excludes the boundary minute. Each server instance shares simultaneous requests for the same page. It caches eight pages for up to five minutes, evicting the least recently used first. The relay allows six new page requests per minute. A provider rate limit pauses new page fetches for five minutes.
 
 If history fails, quotes keep arriving. If streaming fails, the chart keeps the available candles and reports the connection problem.
 
@@ -107,11 +115,12 @@ The original [plan](PLAN.md), [research](docs/research.md), [engine contract](do
 | `npm run test:credentials` | Check hidden input, permissions and overwrite protection with disposable test values. |
 | `npm run test:twelve` | Exercise the provider adapter with controlled local inputs. |
 | `npm test` | Run all of the above, including the build, without using an API key. |
+| `npm run test:provider-ui` | Check the live chart in Chromium with local provider fixtures, including mouse and touch navigation into older days. |
 | `npm run test:site` | Build the hosted chart and exercise it in Chromium at desktop and phone widths with controlled provider responses. |
 | `npm run test:live` | Require a real closed-second snapshot and a later advancing WebSocket update within 160 seconds. Uses the key and skips REST. |
 | `npm run test:live-browser` | Measure cold and warm history, first quotes and live closes in Chromium, then require a further live advance in both tabs. Uses the key and writes [local results](evidence/history/README.md). |
 
-The chart uses UTC milliseconds and half-open time ranges. Each call to `setSeries` creates a new input handle. Call `input.setHistory(snapshot)` once per handle for the closed observation stream, then `input.push(event)` for contiguous updates. Optional `input.setMinutes({ symbol, bars, stale })` accepts closed minute OHLC before or after the snapshot and can refresh independently. It leaves the live cursor, status and retries alone. Rebinding the same series preserves the view, range and pin. See the [engine contract](docs/engine.md) and [demo host](demo/quotes.js).
+The chart uses UTC milliseconds and half-open time ranges. Each call to `setSeries` creates a new input handle. Call `input.setHistory(snapshot)` once per handle for the closed observation stream, then `input.push(event)` for contiguous updates. Optional `input.setMinutes({ symbol, bars, stale })` accepts closed minute OHLC before or after the snapshot and can refresh independently. Pair `onHistoryEdge` with `input.setMinutePage(beforeMs, page)` to [page through history](docs/engine.md#paging-through-history). Both minute inputs leave the live cursor, status and retries alone. Rebinding the same series preserves the view, range and pin. See the [demo host](demo/quotes.js).
 
 ### Range API
 
@@ -149,7 +158,7 @@ if (input.setHistory(history)) {
 
 | Path | Responsibility |
 | --- | --- |
-| [Portable core](src/core/) | Tick validation, 24-hour retention, chronological aggregation, scales, navigation, pins and inspections. |
+| [Portable core](src/core/) | Tick validation, paged minutes, one day of live observations, chronological aggregation, scales, navigation, pins and inspections. |
 | [Public entry point](src/chart.ts) | Mounting, chart methods, draw scheduling, resize observation and teardown. |
 | [Browser layer](src/browser/) | Canvas candles, axes, crosshair, interaction and the evidence strip. |
 | [Host](demo/main.js) and [feed adapter](demo/reference-feed.js) | Source selector, demo controls, snapshot delivery, heartbeat, connection lifetime and retries. |

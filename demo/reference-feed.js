@@ -15,6 +15,65 @@ export function openQuotes(series, { origin = location.origin, endpoint = '/twel
   return subscribe(new URL(endpoint, origin), options, true)
 }
 
+// Older minutes are an independent, user-driven read. They never touch the
+// socket cursor, heartbeat deadline or connection retry counter.
+export function historyPager({ endpoint = '/twelve', origin = location.origin, request = fetch, notice }) {
+  let pending
+  let endedAt
+  let retryAt = 0
+
+  function cancel() {
+    if (!pending) return
+    clearTimeout(pending.deadline)
+    pending.controller.abort()
+    pending = undefined
+    notice('')
+  }
+
+  async function load(beforeMs, input) {
+    if (pending) return
+    if (beforeMs === endedAt) return notice('No more history available.')
+    if (Date.now() < retryAt) return
+    const url = new URL(endpoint, origin)
+    url.searchParams.set('before', String(beforeMs))
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(), 10_000)
+    pending = { controller, deadline }
+    notice('Loading chart history…')
+    try {
+      const response = await request(url, {
+        mode: 'same-origin', redirect: 'error', cache: 'no-store',
+        headers: { 'X-Chart-History': '1' }, signal: controller.signal,
+      })
+      if (pending?.controller !== controller) return
+      if (response.status === 429) {
+        const seconds = Number(response.headers.get('Retry-After'))
+        retryAt = Date.now() + (Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 60) * 1_000
+        notice('History rate limited until ' + new Date(retryAt).toISOString().slice(11, 19) + ' UTC.')
+        return
+      }
+      if (!response.ok) throw new Error('History unavailable')
+      const page = await response.json()
+      if (pending?.controller !== controller) return
+      controller.signal.throwIfAborted()
+      const result = input.setMinutePage(beforeMs, page)
+      if (result === 'rejected') throw new Error('History rejected')
+      if (result === 'end') endedAt = beforeMs
+      notice(result === 'end' ? 'No more history available.' : '')
+      return result
+    } catch {
+      if (pending?.controller !== controller) return
+      retryAt = Date.now() + 2_000
+      notice('Could not load history. Pan again to retry.')
+    } finally {
+      clearTimeout(deadline)
+      if (pending?.controller === controller) pending = undefined
+    }
+  }
+
+  return { cancel, load }
+}
+
 function expandSnapshot(data) {
   const { symbol, epoch, seq, fromMs, closedBeforeMs, observed, missingCount } = data
   const second = 1000

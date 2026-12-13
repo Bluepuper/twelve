@@ -236,8 +236,10 @@ export class Gestures {
       case 'ArrowLeft':
       case 'ArrowRight': {
         const direction = event.key === 'ArrowRight' ? 1 : -1
-        moveTo(this.rangeMode ? this.boundary(t + direction * minute)
-          : clamp(t + direction * tf, Math.floor(state.firstMs! / tf) * tf, Math.floor((end - 1) / tf) * tf))
+        const next = this.rangeMode ? this.boundary(t + direction * minute)
+          : clamp(t + direction * tf, Math.floor(state.firstMs! / tf) * tf, Math.floor((end - 1) / tf) * tf)
+        moveTo(next)
+        if (next === t) state.requestHistory(direction < 0)
         break
       }
       case 'Enter':

@@ -1,14 +1,14 @@
 import { ChartState } from './core/index.js'
 import type { ChartWithRange, ChartOptions, Series, Status } from './core/index.js'
-import { button, clock, duration, el, precision, pressed, price, setText } from './browser/format.js'
+import { button, clock, dayLabel, duration, earlierDay, el, precision, pressed, price, setText } from './browser/format.js'
 import { Plot, type Reading } from './browser/plot.js'
 import { Gestures } from './browser/gestures.js'
 import { Inspector } from './browser/inspector.js'
 import { RangePanel } from './browser/range.js'
 
 export type { Bar, CandleChange, CandleSummary, ChangeValue, Chart, ChartOptions, ChartWithMinutes,
-  ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, Hit, Input, Inspection, MinuteBar, MinuteHistory,
-  Mutation, PricePoint, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
+  ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, Hit, Input, Inspection, MinuteBar, MinuteHistory, MinutePage,
+  Mutation, PageResult, PricePoint, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
   VolumeSummary } from './core/index.js'
 
 /** Mount one autonomous chart. The host owns transport and includes chart.css once. */
@@ -184,7 +184,8 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
       setText(keyboardReading, '')
       return
     }
-    setText(time, clock(info.timeMs) + ' UTC')
+    const date = quotes && earlierDay(info.timeMs, state.displayFrontierMs!) ? dayLabel(info.timeMs) + ' ' : ''
+    setText(time, date + clock(info.timeMs) + ' UTC')
     setText(quality, info.status)
     quality.classList.toggle('wc-neutral', quotes && info.status !== 'Incomplete' && info.status !== 'Stale history')
     const context = info.history ? [info.coverage, 'No second-level evidence'].filter(Boolean).join(' · ') : ''

@@ -1,11 +1,11 @@
-import { DAY, ticks, type Data } from './data.js'
+import { ticks, type Data } from './data.js'
 import type {
   Bucket, CandleChange, CandleSummary, Coverage, Drawdown, PricePoint, RangeGap, RangeSummary, VolumeSummary,
 } from './types.js'
 
 export const MINUTE = 60_000
 type Kind = RangeGap['kind'] | null
-type Visit = (time: number, minute: Bucket | null, kind: Kind, expiredEnd: number) => void
+type Visit = (time: number, minute: Bucket | null, kind: Kind, expiredStart: number, expiredEnd: number) => void
 
 export function boundary(ms: number, data: Data | null): void {
   if (!data || MINUTE % data.series.baseMs !== 0) throw new RangeError('Choose a series with minute-compatible observations.')
@@ -22,6 +22,7 @@ function summarize(data: Data, start: number, end: number, quotes: boolean, earl
   const volume: VolumeSummary = { unit: quotes ? 'quotes' : 'volume', value: null, minutes: 0, partial: false }
   const frontier = data.displayFrontierMs!
   const first = data.displayFirstMs!
+  const origin = data.liveOriginMs
   let stale = false
   for (let t = start; expected && t < end; t += MINUTE) {
     const minute = data.bucket(t, MINUTE)
@@ -31,7 +32,14 @@ function summarize(data: Data, start: number, end: number, quotes: boolean, earl
     // The history adapter drops a whole bar when a sub-minute cutoff
     // intersects it. Finer data may still retain a usable suffix instead.
     const edge = Math.min(first, t + MINUTE)
-    const expiredEnd = t < edge && (t < frontier - DAY || earliest < edge) ? edge : t
+    let expiredStart = t
+    let expiredEnd = t < edge && (t < data.retentionStartMs || earliest < edge) ? edge : t
+    // Compact history can span the live cutoff. A published minute still has
+    // prices. Otherwise distinguish lost observations from never-seen holes.
+    if (!history && origin !== null && origin < t + MINUTE && data.firstMs! > Math.max(t, origin)) {
+      if (expiredEnd === t) expiredStart = Math.max(t, origin)
+      expiredEnd = Math.max(expiredEnd, Math.min(t + MINUTE, data.firstMs!))
+    }
     const kind: Kind = expiredEnd === t + MINUTE ? 'expired' : forming ? 'forming'
       : !bar ? minute?.state === 'complete' ? 'empty' : 'missing'
       : !history && minute?.state !== 'complete' ? 'partial' : null
@@ -48,7 +56,7 @@ function summarize(data: Data, start: number, end: number, quotes: boolean, earl
       volume.value = (volume.value ?? 0) + (bar?.volume ?? 0)
       volume.minutes++
     }
-    if (visit) visit(t, forming || t + MINUTE <= first ? null : minute, kind, expiredEnd)
+    if (visit) visit(t, forming || t + MINUTE <= first ? null : minute, kind, expiredStart, expiredEnd)
   }
   volume.partial = volume.minutes < expected || coverage.partial > 0 || coverage.forming > 0
   return { coverage, volume, stale }
@@ -166,9 +174,10 @@ export function measure(data: Data, startMs: number, endMs: number, quotes: bool
     if (last?.kind === kind && last.endMs === startMs) last.endMs = endMs
     else gaps.push({ startMs, endMs, kind })
   }
-  const result = summarize(data, startMs, endMs, quotes, earliest, (t, minute, kind, expiredEnd) => {
+  const result = summarize(data, startMs, endMs, quotes, earliest, (t, minute, kind, expiredStart, expiredEnd) => {
     const next = t + MINUTE
-    if (expiredEnd > t) addGap(t, expiredEnd, 'expired')
+    if (expiredStart > t) addGap(t, expiredStart, 'missing')
+    if (expiredEnd > t) addGap(expiredStart, expiredEnd, 'expired')
     if (kind && expiredEnd < next) addGap(expiredEnd, next, kind)
     if (!minute?.bar) {
       closes.push(kind === 'empty' ? 'empty' : null)

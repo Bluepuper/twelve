@@ -356,7 +356,8 @@ export class Inspector {
     const order = overlap ? 'Order uses ' + (detail.seen ? 'pinned ' : 'received ') + evidence + '.'
       : historical ? 'No second-level evidence.' : ''
     const count = c.expected ? c.priced + ' of ' + c.expected + (c.expected === 1 ? ' minute' : ' minutes') + ' with prices' : ''
-    setText(this.bounds, (hover ? 'Hover · ' : '') + interval(startMs, endMs))
+    setText(this.bounds, (hover ? 'Hover · ' : '') +
+      interval(startMs, endMs, this.quotes ? this.state.displayFrontierMs! : undefined))
     setText(this.coverage, [candle.forming ? 'Forming' : 'Closed', count, coverageNotes(c)].filter(Boolean).join(' · '))
     const fields = bar ? ['O', 'H', 'L', 'C'].map((key, i) =>
       key + ' ' + price([bar.open, bar.high, bar.low, bar.close][i], tick)).join('  ') : 'No prices'

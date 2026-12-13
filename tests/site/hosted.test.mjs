@@ -170,6 +170,41 @@ for (const [device, options] of Object.entries({
   })
 }
 
+test('older candles use the hosted endpoint without reopening the feed', { timeout: 15_000 }, async t => {
+  const site = await hosted(t, {}, () => ({ json: { twelveData: true } }))
+  const { page } = site
+  const before = published[0].startMs
+  const bars = Array.from({ length: 30 }, (_, i) => ({
+    startMs: before - (30 - i) * 60_000, open: 93_500, high: 93_540, low: 93_490, close: 93_530,
+  }))
+  const requests = []
+  await page.route(origin + endpoint + '?before=' + before, route => {
+    requests.push(route.request().headers()['x-chart-history'])
+    return route.fulfill({ json: { symbol, bars } })
+  })
+  await page.goto(origin)
+  const send = await site.nextSocket()
+  send({ type: 'minutes', data: { symbol, stale: false, bars: published } })
+  const canvas = page.locator('.wc-main')
+  const open = page.locator('.wc-reading b').first()
+  await open.getByText('94050.00', { exact: true }).waitFor()
+  assert.deepEqual(requests, [])
+  const loaded = page.waitForResponse(origin + endpoint + '?before=' + before)
+  await canvas.hover()
+  await page.mouse.wheel(-700, 0)
+  await (await loaded).finished()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await canvas.press('PageUp')
+  await canvas.press('PageUp')
+  await open.getByText('93500.00', { exact: true }).waitFor()
+  await canvas.press('End')
+  await open.getByText('94050.00', { exact: true }).waitFor()
+  assert.deepEqual(requests, ['1'])
+  assert.equal(site.checks(), 1)
+  assert.equal(site.sockets.length, 1)
+  assert.deepEqual(site.errors, [])
+})
+
 test('malformed configuration and a service failure keep the chart empty', { timeout: 15_000 }, async t => {
   const responses = [{ json: { twelveData: 'true' } }, { status: 503, body: 'Unavailable' }]
   const site = await hosted(t, {}, () => responses.shift())

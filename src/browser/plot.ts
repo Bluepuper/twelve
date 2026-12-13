@@ -1,7 +1,7 @@
 import { priceRange, priceStep, priceY, timeX, xTime, yPrice } from '../core/index.js'
 import type { Bar, Bucket, ChartState, Range } from '../core/index.js'
 import { badge, bold, candle, clamp, font, gapBand, line, palette, surface, type Surface } from './canvas.js'
-import { clock, price } from './format.js'
+import { clock, dayLabel, price } from './format.js'
 
 export type PointerMark = { x: number, y: number } | { timeMs: number, located?: boolean }
 type Guide = { timeMs: number, price?: number }
@@ -37,8 +37,8 @@ function waitingForHistory({ ctx, width, height }: Surface, stale: boolean): voi
 }
 
 function timeInterval(msPerLabel: number): number {
-  return ([1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440]
-    .find(m => m * 60_000 >= msPerLabel) ?? 1440) * 60_000
+  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 4320, 7200, 10080, 20160]
+  return (steps.find(m => m * 60_000 >= msPerLabel) ?? 43200) * 60_000
 }
 
 const coverageLabel = { forming: 'Forming', incomplete: 'Incomplete', sparse: 'Sparse quotes', complete: '' }
@@ -176,7 +176,7 @@ export class Plot {
       if (((cross || showGuide) && Math.abs(x - cursorX) < timeWidth) || (selected && Math.abs(x - selX) < timeWidth)
         || (showQuoteTime && Math.abs(x - labelX(quoteX)) < timeWidth)) continue
       ctx.fillStyle = axis
-      ctx.fillText(clock(t), x, bottomY)
+      ctx.fillText(this.quotes && t % 86_400_000 === 0 ? dayLabel(t) : clock(t), x, bottomY)
     }
     ctx.fillStyle = axis
     if (showQuoteTime && latest) ctx.fillText(clock(latest.startMs), labelX(quoteX), bottomY)

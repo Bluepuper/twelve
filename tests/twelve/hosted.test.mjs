@@ -27,6 +27,7 @@ async function hosted(t, options) {
   // Emulate the connection after TLS termination, preserving Host and Origin.
   const origin = 'https://' + host
   return {
+    server,
     url: 'http://' + host + '/api/twelve',
     origin,
     viewer(path = '/api/twelve', headers = { Origin: origin }) {
@@ -77,9 +78,62 @@ test('missing or invalid hosted credentials never use a provider or a fallback',
         apiKey: key, openSocket() { attempts++ }, fetchHistory() { attempts++ },
       })
       assert.deepEqual(await (await fetch(site.url)).json(), { twelveData: false })
+      assert.equal((await fetch(site.url + '?before=1735689600000',
+        { headers: { 'X-Chart-History': '1' } })).status, 503)
       assert.deepEqual(await receive(site.viewer(), 1), [{ type: 'error', code: 'unconfigured' }])
       assert.equal(attempts, 0)
     }
+  })
+
+test('hosted pages need no local socket and share a request until the last tab departs',
+  { timeout }, async t => {
+    const calls = []
+    let sockets = 0
+    const site = await hosted(t, {
+      apiKey,
+      openSocket() { sockets++ },
+      fetchHistory(_, { signal }) {
+        const pending = Promise.withResolvers()
+        calls.push({ signal, resolve: pending.resolve })
+        return pending.promise
+      },
+    })
+    const url = site.url + '?before=1735689600000'
+    const headers = { 'X-Chart-History': '1' }
+    assert.equal((await fetch(url)).status, 403)
+    assert.equal((await fetch(url, { headers: { ...headers, Origin: 'https://elsewhere.invalid' } })).status, 403)
+    assert.equal((await fetch(url, { method: 'HEAD', headers })).status, 405)
+    assert.equal(calls.length, 0)
+
+    const controller = new AbortController()
+    const started = once(site.server, 'request')
+    const first = fetch(url, { headers, signal: controller.signal })
+    const [, res] = await started
+    const joined = once(site.server, 'request')
+    const second = fetch(url, { headers: { ...headers, Origin: site.origin } })
+    await joined
+    const detached = once(res, 'close')
+    controller.abort()
+    await assert.rejects(first, { name: 'AbortError' })
+    await detached
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].signal.aborted, false)
+    calls[0].resolve(Response.json({ status: 'ok', meta: { symbol: 'BTC/USD', interval: '1min' },
+      values: [{ datetime: '2024-12-31 23:59:00', open: 2, high: 3, low: 1, close: 3, extra: apiKey }] }))
+    const expected = { symbol: 'BTC/USD', bars: [{ startMs: 1735689540000, open: 2, high: 3, low: 1, close: 3 }] }
+    assert.deepEqual(await (await second).json(), expected)
+    assert.deepEqual(await (await fetch(url, { headers })).json(), expected)
+    assert.equal(calls.length, 1)
+
+    const last = new AbortController()
+    const next = once(site.server, 'request')
+    const abandoned = fetch(site.url + '?before=1735689540000', { headers, signal: last.signal })
+    await next
+    const cancelled = once(calls[1].signal, 'abort')
+    last.abort()
+    await assert.rejects(abandoned, { name: 'AbortError' })
+    await cancelled
+    assert.equal(sockets, 0)
   })
 
 test('hosted viewers share one live BTC/USD stream and history until the final disconnect',

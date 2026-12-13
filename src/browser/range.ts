@@ -152,7 +152,7 @@ export class RangePanel {
     const { startMs, endMs, coverage, drawdown, open, close, returnRatio } = summary
     const tick = this.state.series!.tickSize
     const value = (n: number | null) => n === null ? '–' : price(n, tick)
-    setText(this.time, interval(startMs, endMs))
+    setText(this.time, interval(startMs, endMs, this.state.displayFrontierMs!))
     this.time.title = new Date(startMs).toISOString() + ' to ' + new Date(endMs).toISOString() + ' (exclusive)'
     setText(this.result, percent(returnRatio))
     setText(this.drawdownLabel, drawdown?.observed ? 'Observed drawdown' : 'Drawdown')
