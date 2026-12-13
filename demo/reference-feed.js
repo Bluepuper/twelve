@@ -8,7 +8,7 @@ export function openQuotes(series, { origin = location.origin, endpoint = '/twel
 
 // Older minutes are an independent, user-driven read. They never touch the
 // socket cursor, heartbeat deadline or connection retry counter.
-export function historyPager({ endpoint = '/twelve', origin = location.origin, request = fetch, notice }) {
+export function historyPager({ endpoint = '/twelve', origin = location.origin, request = fetch, notice, loading }) {
   let pending
   let endedAt
   let retryAt = 0
@@ -18,10 +18,11 @@ export function historyPager({ endpoint = '/twelve', origin = location.origin, r
     clearTimeout(pending.deadline)
     pending.controller.abort()
     pending = undefined
+    loading?.()
     notice('')
   }
 
-  async function load(beforeMs, input) {
+  async function load(beforeMs, input, edge = 'left') {
     if (pending) return
     if (beforeMs === endedAt) return notice('No more history available.')
     if (Date.now() < retryAt) return
@@ -30,6 +31,7 @@ export function historyPager({ endpoint = '/twelve', origin = location.origin, r
     const controller = new AbortController()
     const deadline = setTimeout(() => controller.abort(), 10_000)
     pending = { controller, deadline }
+    loading?.(edge)
     notice('Loading chart history…')
     try {
       const response = await request(url, {
@@ -58,7 +60,10 @@ export function historyPager({ endpoint = '/twelve', origin = location.origin, r
       notice('Could not load history. Pan again to retry.')
     } finally {
       clearTimeout(deadline)
-      if (pending?.controller === controller) pending = undefined
+      if (pending?.controller === controller) {
+        pending = undefined
+        loading?.()
+      }
     }
   }
 

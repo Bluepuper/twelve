@@ -38,7 +38,7 @@ type Inspection = { upper: Hit, lower: Hit, provisionalOpen: boolean } & (
 )
 declare function init(host: HTMLElement, options: {
   timeframeMs: number
-  onHistoryEdge?(beforeMs: number): void
+  onHistoryEdge?(beforeMs: number, edge: 'left' | 'right'): void
   onRangeChange?(summary: RangeSummary | null, reason: RangeReason): void
   onStatus?(status: Status): void
   onResync?(): void
@@ -94,7 +94,7 @@ A new viewer can receive cached prices immediately. The latest day has a two-min
 
 ## Paging through history
 
-Set `onHistoryEdge(beforeMs)` to request a page as navigation approaches either edge of the loaded window. The callback gives the exclusive UTC minute boundary of the requested day, even when panning back toward live prices. The host coalesces repeated gestures, cancels obsolete requests and handles empty pages and retries. The initial fit, a live tick and a timeframe switch do not request older prices.
+Set `onHistoryEdge(beforeMs, edge)` to request a page as navigation approaches either edge of the loaded window. The first argument gives the exclusive UTC minute boundary of the requested day. The second identifies the edge to highlight while loading, `'left'` for older prices or `'right'` when returning toward live prices. Existing handlers can ignore the second argument. The host coalesces repeated gestures, cancels obsolete requests and handles empty pages and retries. The initial fit, a live tick and a timeframe switch do not request older prices.
 
 The [quote host](../demo/quotes.js) fetches `GET /twelve?before=<ms>` locally or `GET /api/twelve?before=<ms>` on the hosted site, with the header `X-Chart-History: 1`. A successful response contains `{ symbol, bars }`. An empty array ends paging. A failed request leaves live delivery and the current chart intact.
 

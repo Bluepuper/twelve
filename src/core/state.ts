@@ -472,9 +472,9 @@ export class ChartState {
     const { first, end } = this.#data!.windowAt(leftMs + spanMs / 2)
     const margin = Math.min(spanMs / 4, DAY / 12)
     if (earlier && leftMs - groupStart(first, this.#timeframeMs) <= margin) {
-      this.#options.onHistoryEdge(this.#data!.pages.boundary(first))
+      this.#options.onHistoryEdge(this.#data!.pages.boundary(first), 'left')
     } else if (!earlier && end < this.displayFrontierMs && end - leftMs - spanMs <= margin) {
-      this.#options.onHistoryEdge(end + DAY)
+      this.#options.onHistoryEdge(end + DAY, 'right')
     }
   }
 

@@ -165,9 +165,9 @@ export type ChartOptions = {
    * unverified. A published minute supplies display prices when quote coverage
    * is incomplete. Inspections use only the observed slots. */
   quoteStream?: boolean
-  /** Navigation near an unloaded page in either direction.
+  /** Navigation near an unloaded page on the left (older) or right (later).
    * The host owns paging, request coalescing and cancellation. */
-  onHistoryEdge?(beforeMs: number): void
+  onHistoryEdge?(beforeMs: number, edge: 'left' | 'right'): void
   onRangeChange?(summary: RangeSummary | null, reason: RangeReason): void
   onStatus?(status: Status): void
   onResync?(): void

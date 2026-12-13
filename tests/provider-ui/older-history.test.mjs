@@ -31,6 +31,14 @@ function providerPage(before) {
 }
 
 const isHistory = request => new URL(request.url()).pathname === '/twelve' && request.headers()['x-chart-history'] === '1'
+const loaderSelector = '.wc-primary .history-loader'
+
+function waitForLoaderToClear(page) {
+  return page.waitForFunction(selector => {
+    const loader = document.querySelector(selector)
+    return !loader || (!loader.classList.contains('is-loading') && getComputedStyle(loader).opacity === '0')
+  }, loaderSelector)
+}
 
 async function setup(t, phone = false) {
   const upstream = []
@@ -122,6 +130,20 @@ async function setup(t, phone = false) {
     const deadline = Date.now() + 2000
     while (pending.length <= index && Date.now() < deadline) await delay(10)
     assert.equal(pending.length, index + 1, 'one page went through the real loopback relay')
+    const activeLoader = `${loaderSelector}.is-loading[data-edge="left"][aria-hidden="true"]`
+    await page.waitForFunction(selector => {
+      const loader = document.querySelector(selector)
+      return loader && Number(getComputedStyle(loader).opacity) > 0
+    }, activeLoader)
+    assert.ok(await page.locator(activeLoader).evaluate(el => {
+      const overlay = el.getBoundingClientRect()
+      const canvas = el.closest('.wc-primary').querySelector('.wc-main')
+      const plot = canvas.getBoundingClientRect()
+      const x = overlay.left + 20
+      const y = overlay.top + overlay.height / 2
+      return Math.abs(overlay.left - plot.left) < 1 && Math.abs(overlay.top - plot.top) < 1 &&
+        overlay.bottom < plot.bottom && document.elementFromPoint(x, y) === canvas
+    }), 'the left-edge loader lets input reach the plot underneath')
     return pending[index]
   }
 
@@ -166,6 +188,7 @@ async function setup(t, phone = false) {
     assert.equal(await chart.getAttribute('data-following'), 'false')
     assert.equal(await chart.getAttribute('data-timeframe-ms'), String(timeframe))
     assert.deepEqual(await renderedCandles(canvas), plotted, 'loading older candles shifted the current viewport')
+    await waitForLoaderToClear(page)
     await drag()
     await assertSeam(before)
   }
@@ -186,6 +209,7 @@ test('desktop pans through two older days and stops fetching after an empty page
   const pending = await approachEdge(now - 3 * day, 19)
   const oldestView = await renderedCandles(canvas)
   assert.deepEqual(await respond(pending, providerResponse([])), { symbol, bars: [] })
+  await waitForLoaderToClear(page)
   await pageUp(3)
   assert.deepEqual(await renderedCandles(canvas), oldestView)
   assert.equal(requests.length, 3)

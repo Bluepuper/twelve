@@ -15,14 +15,16 @@ const prices = (beforeMs, open) => ({
 
 test('paging evicts distant days, protects a measurement and reloads toward the live day after a refresh', () => {
   const requests = []
-  const state = new ChartState({ timeframeMs: MINUTE, quoteStream: true, onHistoryEdge: ms => requests.push(ms) })
+  const state = new ChartState({
+    timeframeMs: MINUTE, quoteStream: true, onHistoryEdge: (ms, edge) => requests.push([ms, edge]),
+  })
   const input = state.setSeries(SERIES)
   assert.ok(input.setMinutes({ ...prices(day(-1), 100), stale: false }))
   assert.deepEqual(requests, [])
   for (let i = 1; i <= 6; i++) {
     state.pan(100_000, 400)
     const view = state.viewport
-    assert.equal(requests.at(-1), day(i - 1))
+    assert.deepEqual(requests.at(-1), [day(i - 1), 'left'])
     assert.equal(input.setMinutePage(day(i - 1), prices(day(i - 1), 100 - i)), 'loaded')
     assert.deepEqual(state.viewport, view)
     if (i === 1) state.setRange(day(1), day(1) + MINUTE)
@@ -38,7 +40,7 @@ test('paging evicts distant days, protects a measurement and reloads toward the 
   assert.deepEqual(state.viewport, view)
   for (const i of [2, 1]) {
     state.pan(-100_000, 400)
-    assert.equal(requests.at(-1), day(i - 1))
+    assert.deepEqual(requests.at(-1), [day(i - 1), 'right'])
     assert.equal(input.setMinutePage(day(i - 1), prices(day(i - 1), 100 - i)), 'loaded')
   }
   assert.equal(state.bucket(day(1)).bar.open, 99)

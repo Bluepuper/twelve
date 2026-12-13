@@ -99,6 +99,10 @@ function mountQuotes(element, endpoint, overrides) {
   const controls = new AbortController()
   const { signal } = controls
   const updateQuote = mountLatestQuote(element, signal)
+  const host = element('chart')
+  const historyLoader = host.ownerDocument.createElement('div')
+  historyLoader.className = 'history-loader'
+  historyLoader.setAttribute('aria-hidden', 'true')
   const status = element('connection')
   const notice = element('market-notice')
   const disconnect = element('disconnect')
@@ -116,9 +120,15 @@ function mountQuotes(element, endpoint, overrides) {
   let historyProblem = ''
   let pageNotice = ''
   let exploring = false
+  let loadingEdge
   let input
   const pages = historyPager({
     endpoint,
+    loading(edge) {
+      loadingEdge = edge
+      if (edge) historyLoader.dataset.edge = edge
+      else historyLoader.classList.remove('is-loading')
+    },
     notice(message) {
       if (!exploring || message === pageNotice) return
       pageNotice = message
@@ -193,24 +203,30 @@ function mountQuotes(element, endpoint, overrides) {
       sync()
     },
   })
-  const chart = init(element('chart'), {
+  const chart = init(host, {
     timeframeMs: 60_000,
     quoteStream: true,
-    async onHistoryEdge(beforeMs) {
+    async onHistoryEdge(beforeMs, edge) {
       if (offline || stopped || rejected || (!hasHistory && !historyProblem)) return
       exploring = true
-      if (await pages.load(beforeMs, input) === 'loaded' && !hasHistory && !signal.aborted) {
+      if (await pages.load(beforeMs, input, edge) === 'loaded' && !hasHistory && !signal.aborted) {
         hasHistory = true
         historyProblem = ''
         sync()
       }
     },
-    onDraw({ following }) {
+    onDraw({ following, height, plotWidth, plotHeight }) {
       if (following && exploring) {
         exploring = false
         pageNotice = ''
         sync()
       }
+      // The request can still be in flight after the user returns to live prices.
+      if (!loadingEdge) return
+      historyLoader.classList.toggle('is-loading', exploring && !offline)
+      historyLoader.style.width = `${plotWidth}px`
+      historyLoader.style.height = `${plotHeight}px`
+      historyLoader.style.bottom = `${height - plotHeight}px`
     },
     onResync() {
       pages.cancel()
@@ -225,6 +241,7 @@ function mountQuotes(element, endpoint, overrides) {
       connection.destroy()
     },
   })
+  host.querySelector('.wc-primary').append(historyLoader)
   function resume() {
     stopped = offline = false
     problem = ''

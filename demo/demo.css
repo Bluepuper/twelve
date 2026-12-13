@@ -130,6 +130,40 @@ h1 strong { font-weight: 650; }
 .coverage { gap: 6px; color: #935908; font-weight: 650; font-size: 13px; }
 #market-notice { max-width: 52ch; font-size: 13px; text-wrap: pretty; }
 
+.wc-quotes .wc-primary { position: relative; }
+.history-loader {
+  position: absolute;
+  left: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(to right, #2364ed26, transparent) left / min(64px, 40%) 100% no-repeat;
+  transition: opacity 160ms ease-out;
+}
+.history-loader[data-edge=right] {
+  background-image: linear-gradient(to left, #2364ed26, transparent);
+  background-position: right;
+}
+.history-loader.is-loading { opacity: 1; transition-delay: 150ms; }
+.history-loader::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 14px;
+  margin-block: auto;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #2364ed35;
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: history-spin 800ms linear infinite paused;
+}
+.history-loader[data-edge=right]::after { left: auto; right: 14px; }
+.history-loader.is-loading::after { animation-play-state: running; }
+@keyframes history-spin { to { transform: rotate(1turn); } }
+
 #setup {
   display: grid;
   grid-template-columns: 1fr 1.25fr;
@@ -202,4 +236,6 @@ h1 strong { font-weight: 650; }
   :is(.masthead, .stage > section) button { transition: none; }
   .quote-digit:has(.quote-digit-window) { color: inherit; }
   .quote-digit-window { display: none; }
+  .history-loader { transition-duration: 0s; }
+  .history-loader::after { animation: none; }
 }
