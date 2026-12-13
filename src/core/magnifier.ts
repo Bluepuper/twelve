@@ -82,6 +82,7 @@ export function magnify(data: Data, startMs: number, earliest: number, breakout:
       provisionalClose: !!bar && endpoint(data, bucket, false) === null,
       seconds: bar ? secondCoverage(data, t) : null,
     }
+    if (bucket?.partialStart) minute.partialStart = true
     if (level) countLevel(level, minute)
     minutes.push(minute)
   })

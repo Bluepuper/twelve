@@ -18,7 +18,7 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
 } = {}) {
   const observations = createObservations()
   const history = createHistory({ apiKey, fetchHistory, now, timeoutMs: historyTimeoutMs, idleMs: historyIdleMs })
-  const peers = new Map()
+  const peers = new Set()
   const failing = new Set()
   const attempts = []
   let socket, deadline, progressDeadline, ping, localHeartbeat
@@ -27,7 +27,7 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
   let ready = false
 
   function send(message) {
-    for (const peer of peers.keys()) peer.send(message)
+    for (const peer of peers) peer.send(message)
   }
 
   function snapshot() {
@@ -41,6 +41,7 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
     clearInterval(localHeartbeat)
     hasPreview = ready = false
     if (!socket) return
+    history.interrupted()
     const previous = socket
     socket = undefined
     previous.onopen = previous.onmessage = previous.onerror = previous.onclose = null
@@ -55,13 +56,14 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
       history.remove(peer)
       reject(peer, code)
     }
-    for (const [peer, pendingHistory] of viewers) {
+    const pendingHistory = history.pending()
+    for (const peer of viewers) {
       if (!pendingHistory) {
         finish(peer)
         continue
       }
-      // Signal unavailability now, while giving independent cold history a
-      // chance to reach this viewer before the existing reconnect protocol.
+      // A pending cold load or repair can still deliver authoritative prices
+      // before this socket closes. Its existing deadline bounds the wait.
       failing.add(peer)
       peer.send({ type: 'stream-down', code })
       void pendingHistory.then(() => {
@@ -93,14 +95,14 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
   function publish(quote) {
     watchPrices()
     const previous = observations.latest()
-    // A minute-stamped price received halfway through the first minute
-    // cannot establish its open. A viewer joining an active relay, or a
-    // reconnect within an already recorded minute, is not a new start.
-    if (!hasPreview) {
-      const minute = Math.floor(quote.timestampMs / MINUTE) * MINUTE
-      if ((!previous || previous.timestampMs < minute)
-        && quote.receivedMs >= minute + 1000 && quote.receivedMs < minute + MINUTE) quote.partialStart = true
-    }
+    // A minute-stamped price after a feed interruption cannot establish
+    // the open. A whole UTC minute can be skipped without a socket close.
+    // Joining an active relay or resuming the same minute preserves its open.
+    const minute = Math.floor(quote.timestampMs / MINUTE) * MINUTE
+    const newMinute = !previous || previous.timestampMs < minute
+    const skippedMinute = previous && previous.timestampMs < minute - MINUTE
+    if (newMinute && (!hasPreview || skippedMinute)
+      && quote.receivedMs >= minute + 1000 && quote.receivedMs < minute + MINUTE) quote.partialStart = true
     const data = observations.push(quote)
     const current = quote === observations.latest()
     if (current || data) {
@@ -187,13 +189,8 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
   function add(peer) {
     if (!apiKey) return reject(peer, 'unconfigured')
     if (peers.size + failing.size >= 8) return reject(peer, 'busy')
-    const pendingHistory = history.add(peer)
-    peers.set(peer, pendingHistory)
-    if (pendingHistory) {
-      void pendingHistory.then(() => {
-        if (peers.get(peer) === pendingHistory) peers.set(peer, undefined)
-      })
-    }
+    history.add(peer)
+    peers.add(peer)
     if (!socket) connect()
     else if (hasPreview) {
       peer.send({ ...observations.preview(), cached: true })

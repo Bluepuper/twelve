@@ -39,21 +39,21 @@ The first viewer starts one [time series request](https://twelvedata.com/docs/ma
 
 **Sparse quotes** means a closed candle has prices but some seconds are unobserved. Even 60 quotes can share a single timestamp. **History** and **Mixed** candles include published minute prices, which have no quote count. The chart shows a dash for that field. An amber underline marks missing minutes within a priced candle. Stripes mark a gap with no prices.
 
-**Partial start** and an amber diamond mean the feed joined a minute already in progress. The first price received can differ from the previous candle’s close. The open stays provisional until published prices or enough observations establish the opening price. A measured return that depends on this open stays unavailable in the meantime.
+**Partial start** means the feed joined a minute already in progress. The amber line shows the observed high and low, and its right-hand tick marks the last price. The open reads **–**. Select the mark to see the first quote. Once published prices or enough observations establish the open, the full candle appears in the same spot. A return that needs this open stays unavailable until then.
 
 ### History requests and recovery
 
 The server requests 1,441 one-minute UTC rows to allow for a forming candle or an overlapping page boundary. It keeps up to 1,440 distinct closed minutes per page and ignores trade volume. The key travels in the [authorization header](https://twelvedata.com/docs/introduction/libraries) to a fixed destination. Redirects are rejected. Without a key the local server makes no provider requests.
 
-Tabs share the request, cache and live subscription. On a join, the server sends usable cached prices immediately. It allows [two minutes for publication](https://support.twelvedata.com/en/articles/5203307-data-delays) before marking older results stale and refreshing on demand. A fresh join or timeframe change alone costs zero additional REST requests.
+Tabs share the request, cache and live subscription. On a join, the server sends usable cached prices immediately. It allows [two minutes for publication](https://support.twelvedata.com/en/articles/5203307-data-delays) before marking older results stale. Switching timeframes or joining an active feed with fresh history does not request more history.
 
-If history ends at 12:01 UTC and quotes start at 12:03, the chart leaves 12:02 striped until prices arrive. The next quote after the request cooldown triggers a shared history refresh. If the minute is still missing, the server can try once more after the publication window.
+If history ends at 12:01 UTC and quotes start at 12:03, the chart leaves 12:02 striped until prices arrive. The server checks for that minute starting at 12:03:20 UTC, even if no new quote arrives. A minute with a partial start or an interrupted feed gets the same priority. Published prices replace the entire candle.
 
-When the feed starts partway through a minute, the server gives that minute priority. Once the minute closes and a quote from a later minute arrives, the next eligible quote triggers one shared refresh. For example, if the initial request started at 14:08:25 UTC, the earliest refresh is 14:09:25 UTC. The chart replaces the entire candle with the published prices when available.
+While viewers are connected, the server can check again 80 and 120 seconds after the minute closes if prices are still unavailable. One request can fill several minutes for everyone. The server spaces these requests at least ten seconds apart and allows at most two requests for recent history in any minute, including the initial load. A provider rate limit pauses them for five minutes.
 
-For other sparse minutes and any partial start still awaiting prices, the server waits two minutes after close for publication, then requests prices in batches at least three minutes apart. The same request can repair several candles for all viewers on the instance. A fully observed minute needs no repair. The chart keeps the observed prices if published prices are unavailable.
+Other sparse minutes can be refreshed in batches at least three minutes apart once a later provider minute has arrived and two minutes have passed since close. A fully observed minute needs no repair. If published prices are unavailable, the chart keeps the observations it has.
 
-All provider history requests have an eight-second deadline and a 512 KiB limit. The latest day has a one-minute cooldown, extended to five minutes on rate limiting. The last departure closes the upstream socket. Pending initial history has a one-second grace period for reloads, with one early replacement per minute after cancellation.
+All provider history requests have an eight-second deadline and a 512 KiB limit. The last departure closes the upstream socket and stops scheduled checks. Pending requests have a one-second grace period for reloads, with one early replacement per minute after cancellation.
 
 The browser keeps up to four nearby 24-hour pages in addition to the recent prices used by **Go live**. When the cache fills, it drops the farthest unused page. An active selection can keep its own pages available. Revisiting an evicted page fetches it again in either direction. The live subscription stays open while you browse.
 

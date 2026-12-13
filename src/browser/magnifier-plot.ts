@@ -10,7 +10,7 @@ export function drawMagnifier(canvas: HTMLCanvasElement, dpr: number, utc: Chart
   if (!s) return
   const { ctx, width, height } = s
   const cells = seconds ? seconds.map(slot => ({
-    startMs: slot.startMs, bar: 'open' in slot ? slot : null, high: false, low: false,
+    startMs: slot.startMs, bar: 'open' in slot ? slot : null, high: false, low: false, partialStart: false,
     kind: 'empty' in slot ? 'empty' : 'pending' in slot ? 'pending' : 'missing' in slot ? 'missing'
       : 'expired' in slot ? 'expired' : 'complete',
   })) : parent.minutes
@@ -38,7 +38,7 @@ export function drawMagnifier(canvas: HTMLCanvasElement, dpr: number, utc: Chart
       ctx.fillRect(left, bottom - 3, pitch, 3)
       continue
     }
-    candle(s, x, y, pitch, bar, bar.close >= bar.open ? palette.up : palette.down)
+    candle(s, x, y, pitch, bar, bar.close >= bar.open ? palette.up : palette.down, cell.partialStart)
     if (kind === 'partial') {
       ctx.fillStyle = '#bd730b'
       ctx.fillRect(left + 1, bottom - 3, pitch - 2, 3)

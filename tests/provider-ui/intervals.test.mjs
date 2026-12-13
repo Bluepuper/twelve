@@ -151,7 +151,8 @@ test('switch timeframes using real chart controls on desktop and phone', { timeo
     }
     await paint(page)
     assert.deepEqual(await chart.locator('.wc-reading b').allTextContents(),
-      ['100.00', '103.00', '100.00', '101.00', '3'])
+      ['–', '103.00', '100.00', '101.00', '3'])
+    assert.equal(await chart.locator('.wc-quality').innerText(), 'Partial start')
     assert.match(await page.locator('#quote-basis').innerText(), /unverified coverage/i)
     assert.equal(historyFetches, 1)
     assert.equal(historyRequests.length, initialHistoryRequests)

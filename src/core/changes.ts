@@ -2,7 +2,7 @@ import { DAY, DURATIONS, ticks, type Data } from './data.js'
 import { sameSlot } from './inspections.js'
 import { MINUTE } from './measure.js'
 import { groupStart } from './scales.js'
-import type { Bucket, CandleChange, ChangeValue, Evidence, Slot, Snapshot } from './types.js'
+import type { Bar, Bucket, CandleChange, ChangeValue, Evidence, Slot, Snapshot } from './types.js'
 
 type Groups<T> = Map<number, Map<number, T>>
 type Before = {
@@ -90,22 +90,28 @@ export function captureSnapshot(data: Data, snapshot: Snapshot): Before | null {
 function value(slot: Slot): ChangeValue {
   if ('empty' in slot) return 'empty'
   if ('missing' in slot) return 'missing'
-  const { startMs, partialStart, ...bar } = slot
+  const { startMs, ...bar } = slot
   return bar
+}
+
+function prices(bar: Bar, partialStart?: true, volume: number | null = bar.volume): ChangeValue {
+  const result: ChangeValue = { ...bar, volume }
+  if (partialStart) result.partialStart = true
+  return result
 }
 
 function aggregate(bucket: Bucket): ChangeValue {
   if (!bucket.bar) return bucket.state === 'complete' ? 'empty' : 'missing'
-  return { ...bucket.bar, volume: bucket.history === 'only' ? null : bucket.bar.volume }
+  return prices(bucket.bar, bucket.partialStart, bucket.history === 'only' ? null : bucket.bar.volume)
 }
 
 function equal(a: ChangeValue, b: ChangeValue): boolean {
-  return a === b || (typeof a === 'object' && typeof b === 'object' && a.open === b.open
+  return a === b || (typeof a === 'object' && typeof b === 'object' && a.partialStart === b.partialStart && a.open === b.open
     && a.high === b.high && a.low === b.low && a.close === b.close && a.volume === b.volume)
 }
 
 function observationBar(evidence: Evidence): ChangeValue {
-  if (evidence.bar) return { ...evidence.bar }
+  if (evidence.bar) return prices(evidence.bar, evidence.partialStart)
   return evidence.slots.some(slot => 'missing' in slot) ? 'missing' : 'empty'
 }
 

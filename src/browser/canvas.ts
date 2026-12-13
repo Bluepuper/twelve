@@ -4,7 +4,7 @@ export const font = '12px ui-monospace, "SF Mono", Menlo, Consolas, monospace'
 export const bold = '600 ' + font
 export const palette = {
   grid: '#e9edf4', axis: '#5b687c', ink: '#242f43', accent: '#2364ed',
-  up: '#049477', down: '#ed4e5c', upper: '#08796e', lower: '#7047be',
+  up: '#049477', down: '#ed4e5c', partial: '#a35b00', upper: '#08796e', lower: '#7047be',
 }
 
 /** Size in logical pixels. The actual ratio also handles fractional device scales. */
@@ -71,15 +71,26 @@ export function gapBand(ctx: CanvasRenderingContext2D, x: number, y: number,
 
 /** Align wick centers and body edges to whole backing pixels, including dojis. */
 export function candle(s: Surface, x: number, projectY: (v: number) => number, pitch: number,
-  bar: Bar, fill: string): void {
+  bar: Bar, fill: string, partialStart = false): void {
   const { ctx, dpr } = s
   const snap = (n: number) => Math.round(n * dpr) / dpr
-  const wick = Math.max(1 / dpr, snap(Math.min(1.6, pitch / 8)))
-  const width = Math.max(wick, snap(Math.min(34, pitch * .66)))
   const top = snap(projectY(bar.high))
   const bottom = snap(projectY(bar.low))
-  const open = snap(projectY(bar.open))
   const close = snap(projectY(bar.close))
+  if (partialStart) {
+    // The first received quote cannot establish direction. A right-hand
+    // tick shows the last price even when the observed range is flat.
+    const stroke = Math.max(1 / dpr, snap(Math.min(2, pitch / 3)))
+    const left = snap(x - stroke / 2)
+    const right = snap(x + Math.min(12, pitch * .42))
+    ctx.fillStyle = palette.partial
+    ctx.fillRect(left, top, stroke, bottom - top)
+    ctx.fillRect(left, snap(close - stroke / 2), Math.max(stroke, right - left), stroke)
+    return
+  }
+  const wick = Math.max(1 / dpr, snap(Math.min(1.6, pitch / 8)))
+  const width = Math.max(wick, snap(Math.min(34, pitch * .66)))
+  const open = snap(projectY(bar.open))
   ctx.fillStyle = fill
   ctx.fillRect(snap(x - wick / 2), top, wick, Math.max(wick, bottom - top))
   ctx.fillRect(snap(x - width / 2), Math.min(open, close), width, Math.max(wick, Math.abs(open - close)))

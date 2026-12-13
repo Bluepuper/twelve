@@ -64,6 +64,8 @@ export type Bucket = {
 export type Evidence = {
   slots: readonly Slot[]
   bar: Bar | null
+  /** The observed opening can still be missing after a published minute arrives. */
+  partialStart?: true
   inspection: Inspection
   cursor: Cursor
 }
@@ -177,7 +179,11 @@ export type BreakoutSummary = {
   unknownMinutes: number
   attempts: BreakoutAttempt[]
 }
-export type ChangeValue = (Omit<Bar, 'volume'> & { volume: number | null }) | 'empty' | 'missing'
+export type ChangeValue = (Omit<Bar, 'volume'> & {
+  volume: number | null
+  /** The open field holds the first observed quote when the opening price was unavailable. */
+  partialStart?: true
+}) | 'empty' | 'missing'
 export type CandleChange = {
   /** Representative source interval, earliest by UTC for simultaneous changes. */
   startMs: number
@@ -215,6 +221,7 @@ export type MagnifiedMinute = {
   /** All ties for the parent candle's observed extrema are marked. */
   high: boolean
   low: boolean
+  partialStart?: true
   provisionalOpen: boolean
   provisionalClose: boolean
   /** Separate provider observations, even if history supplied the minute.

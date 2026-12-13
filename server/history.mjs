@@ -4,6 +4,9 @@ const MINUTE = 60_000
 const MINUTES = 1440
 const MAX_BYTES = 512 * 1024
 const PUBLICATION_MS = 2 * MINUTE
+const FIRST_CHECK_MS = 20_000
+const NEXT_CHECK_MS = FIRST_CHECK_MS + MINUTE
+const MIN_REQUEST_SPACING = 10_000
 const SPARSE_BATCH_MS = 3 * MINUTE
 const PAGE_TTL = 5 * MINUTE
 const ENDPOINT = 'https://api.twelvedata.com/time_series?' + new URLSearchParams({
@@ -224,59 +227,72 @@ export function createHistoryPages({ apiKey, fetchHistory, now = Date.now, timeo
 // and live repairs share one cache, request and cooldown.
 export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) {
   const peers = new Set()
-  const missing = new Set()
   const sparse = new Map()
-  const partialStarts = new Set()
+  const urgent = new Map()
   let bars = []
-  let flight, abandon, error, firstQuote, liveMinute
+  let flight, abandon, wake, error, firstQuote, liveMinute
   let nextRequest = -Infinity
-  let retryAt = -Infinity
+  let lastRequest = -Infinity
+  let rollingLimit = -Infinity
+  let nextUrgent = -Infinity
   let replaceAfter = -Infinity
   let nextBatch = -Infinity
   let attemptedBefore = -Infinity
   let checkedBefore = -Infinity
 
-  // Bound even multi-day outages to one window. A late observation or
-  // published bar can fill any candidate for the faster whole-gap repair.
+  // A missing minute, partial open or interrupted feed deserves an early
+  // publication check. Keep settled omissions until expiry so reconnects
+  // cannot restart the same work. Ordinary sparse quotes still batch.
+  function prioritize(minute, missing = false) {
+    if (!urgent.has(minute)) urgent.set(minute, { missing, due: minute + MINUTE + FIRST_CHECK_MS })
+  }
+
   function gap(from, end, time) {
-    const cutoff = oldestStart(Math.max(time, end))
-    const start = Math.max(from, cutoff)
+    const start = Math.max(from, oldestStart(Math.max(time, end)))
     if (start >= end) return
-    for (const minute of missing) if (minute < cutoff) missing.delete(minute)
-    const before = missing.size
-    for (let minute = start; minute < end; minute += MINUTE) missing.add(minute)
     // A history response can contain newer rows on both sides of a hole.
-    for (const bar of bars) missing.delete(bar.startMs)
-    if (missing.size > before) retryAt = -Infinity
+    const published = new Set(bars.map(bar => bar.startMs))
+    for (let minute = start; minute < end; minute += MINUTE) {
+      if (!published.has(minute) && !sparse.has(minute)) prioritize(minute, true)
+    }
+  }
+
+  function checkTail(time) {
+    const end = bars.at(-1).startMs + MINUTE
+    gap(Math.max(end, (liveMinute ?? -Infinity) + MINUTE), closedBefore(time), time)
   }
 
   function discardSparse(before) {
     checkedBefore = Math.max(checkedBefore, before)
     for (const minute of sparse.keys()) if (minute < checkedBefore) sparse.delete(minute)
-    for (const minute of partialStarts) if (minute < checkedBefore) partialStarts.delete(minute)
   }
 
+  // Timers only request published prices. They never close a quote slot or
+  // change its provider timestamp, even when the socket goes quiet.
   function repair(time) {
-    if (!peers.size || flight || time < nextRequest) return
-    if (missing.size && time >= retryAt) {
-      const latest = Math.max(...missing)
-      if (latest < oldestStart(time)) missing.clear()
-      else if (latest < closedBefore(time)) return start(time, { repairThrough: latest })
+    clearTimeout(wake)
+    if (!peers.size || flight) return
+    const cutoff = oldestStart(time)
+    let due = Infinity
+    for (const [minute, check] of urgent) {
+      if (minute < cutoff) urgent.delete(minute)
+      else due = Math.min(due, check.due)
     }
-    // A known mid-minute join gets one early look for its published open.
-    // Both clocks must cross the boundary. Ordinary sparse minutes still batch.
-    for (const minute of partialStarts) {
-      if (minute < liveMinute && minute < closedBefore(time)) return start(time)
-    }
-    // Only a newer provider minute can close a sparse one. Give REST time
-    // to publish it and batch the whole tail, including minute-stamped feeds.
-    if (!sparse.size || time < nextBatch) return
-    const before = Math.min(liveMinute, closedBefore(time - PUBLICATION_MS))
+    due = Math.max(due, nextUrgent)
+    if (time >= due) return start(time)
+    // A normal sparse batch still needs evidence from a later provider
+    // minute. Late fills can eliminate the need for that request entirely.
+    let batch = Infinity
     for (const minute of sparse.keys()) {
-      if (minute >= before) continue
-      if (minute < oldestStart(time) || bars.some(bar => bar.startMs === minute)) sparse.delete(minute)
-      else return start(time, { sparseBefore: before })
+      if (minute < cutoff) sparse.delete(minute)
+      else if (minute < liveMinute) batch = Math.min(batch, minute + MINUTE + PUBLICATION_MS)
     }
+    batch = Math.max(batch, nextBatch, nextRequest)
+    if (time >= batch) {
+      return start(time, { sparseBefore: Math.min(liveMinute, closedBefore(time - PUBLICATION_MS)) })
+    }
+    const next = Math.min(due, batch)
+    if (Number.isFinite(next)) wake = setTimeout(() => repair(now()), next - time).unref()
   }
 
   function cached(time) {
@@ -288,19 +304,30 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
     return { type: 'minutes', data: { symbol: SYMBOL, bars, stale: bars.at(-1).startMs < expected } }
   }
 
-  function start(time, { repairThrough, sparseBefore } = {}) {
-    const eligibleBefore = Math.min(liveMinute ?? -Infinity, closedBefore(time))
+  function start(time, { sparseBefore } = {}) {
+    clearTimeout(wake)
+    const cold = !bars.length
+    // Only charge work that was due when this request started. A boundary
+    // crossed in flight or abandoned request must not consume a check.
+    const checks = [...urgent].filter(([, check]) => check.due <= time)
     const current = startRequest(fetchHistory, apiKey, timeoutMs, time)
     flight = current
+    // At most two starts in any trailing minute, including a cold request
+    // and cancellations. The other six requests are reserved for paging.
+    rollingLimit = lastRequest + MINUTE
+    lastRequest = time
+    nextUrgent = Math.max(time + MIN_REQUEST_SPACING, rollingLimit)
     nextRequest = time + MINUTE
     current.done = current.done.then(result => {
       if (flight !== current) return
       flight = undefined
       clearTimeout(abandon)
       if (!result) return
-      // A shared request for another reason also checks every eligible
-      // start. Keep unresolved minutes in the ordinary sparse retry path.
-      for (const minute of partialStarts) if (minute < eligibleBefore) partialStarts.delete(minute)
+      for (const [minute, check] of checks) {
+        const end = minute + MINUTE
+        check.due = time < end + NEXT_CHECK_MS ? end + NEXT_CHECK_MS
+          : time < end + PUBLICATION_MS ? end + PUBLICATION_MS : Infinity
+      }
       nextBatch = time + SPARSE_BATCH_MS
       if (sparseBefore !== undefined) {
         // A valid omission can be a real gap. Allow one more batch for a
@@ -308,35 +335,29 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
         discardSparse(Array.isArray(result) ? sparseBefore : attemptedBefore)
         attemptedBefore = sparseBefore
       }
-      // Charge only a settled repair. An abandoned request can be replaced,
-      // and a newer gap observed in flight still deserves its own attempt.
-      if (repairThrough !== undefined && Math.max(...missing) <= repairThrough) {
-        retryAt = repairThrough + MINUTE + PUBLICATION_MS
-        if (time >= retryAt) missing.clear()
-      }
       const at = now()
       if (Array.isArray(result)) {
         // Retain previously fetched minutes if a refresh omits them.
         const union = new Map(bars.map(bar => [bar.startMs, bar]))
         for (const bar of result) {
           union.set(bar.startMs, bar)
-          missing.delete(bar.startMs)
           sparse.delete(bar.startMs)
-          partialStarts.delete(bar.startMs)
+          urgent.delete(bar.startMs)
         }
         bars = [...union.values()].sort((a, b) => a.startMs - b.startMs)
         error = undefined
       } else {
         error = result
-        if (error.code === 'rate-limit') nextRequest = at + 5 * MINUTE
+        if (error.code === 'rate-limit') nextRequest = nextUrgent = at + 5 * MINUTE
       }
       const message = Array.isArray(result) ? cached(at) : error
       if (message) for (const peer of peers) peer.send(message)
       if (firstQuote !== undefined && bars.length) {
         gap(bars.at(-1).startMs + MINUTE, firstQuote, at)
         firstQuote = undefined
-        repair(at)
       }
+      if (cold && bars.length) checkTail(at)
+      repair(at)
     })
   }
 
@@ -352,17 +373,17 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
         liveMinute = minute
         discardSparse(oldestStart(Math.max(time, minute)))
       }
-      if (newSecond && minute >= checkedBefore) {
+      if (urgent.get(minute)?.missing) urgent.delete(minute)
+      if (newSecond && minute >= checkedBefore && (sparse.has(minute) || !bars.some(bar => bar.startMs === minute))) {
         const count = (sparse.get(minute) ?? 0) + 1
         if (count === 60) {
           sparse.delete(minute)
-          partialStarts.delete(minute)
+          urgent.delete(minute)
         } else {
           sparse.set(minute, count)
-          if (partialStart && !bars.some(bar => bar.startMs === minute)) partialStarts.add(minute)
+          if (partialStart) prioritize(minute)
         }
       }
-      missing.delete(minute)
       repair(time)
     },
     add(peer) {
@@ -371,15 +392,24 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
       clearTimeout(abandon)
       const time = now()
       const cache = cached(time)
-      if (cache) peer.send(cache)
+      if (cache) {
+        peer.send(cache)
+        if (peers.size === 1) checkTail(time)
+      }
       if (!flight && (!cache || cache.data.stale) && time >= nextRequest) start(time)
+      else repair(time)
       if (!flight && error) peer.send(error)
-      // Only initial viewers without cached context need the pending result
-      // before their browser connection can close on a stream failure.
-      if (!cache) return flight?.done
+    },
+    pending() { return flight?.done },
+    interrupted() {
+      // A failed socket can still have viewers waiting for the current
+      // history request when another viewer opens a replacement stream.
+      if (sparse.has(liveMinute)) prioritize(liveMinute)
     },
     remove(peer) {
-      if (peers.delete(peer) && !peers.size && flight) {
+      if (!peers.delete(peer) || peers.size) return
+      clearTimeout(wake)
+      if (flight) {
         // Reloads can rejoin a flight even if the old socket disconnects first.
         abandon = setTimeout(() => {
           const current = flight
@@ -388,9 +418,10 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
           if (time >= replaceAfter) {
             // Replace one abandoned request promptly. Further churn shares
             // the ordinary request cooldown even if it keeps closing tabs.
-            nextRequest = time
+            nextRequest = nextUrgent = Math.max(time, rollingLimit)
             replaceAfter = time + MINUTE
           } else {
+            nextUrgent = nextRequest
             error = historyError('provider')
           }
           current?.cancel()
@@ -399,6 +430,7 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
     },
     close() {
       peers.clear()
+      clearTimeout(wake)
       clearTimeout(abandon)
       const current = flight
       flight = undefined

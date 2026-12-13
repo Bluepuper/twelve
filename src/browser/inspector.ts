@@ -30,14 +30,19 @@ function outcome(order: Inspection, base: number, quotes: boolean, zone: ChartTi
 }
 
 function difference(before: ChangeValue, after: ChangeValue, tick: number, quotes: boolean): string {
-  const label = (key: typeof fields[number]) => quotes && key === 'volume' ? 'Quotes' : capitalize(key)
+  const label = (key: typeof fields[number], partialStart?: true) => key === 'open' && partialStart ? 'First quote'
+    : quotes && key === 'volume' ? 'Quotes' : capitalize(key)
   const format = (key: typeof fields[number], n: number | null) => n === null ? 'unknown'
     : key === 'volume' ? String(n) : price(n, tick)
   const describe = (value: ChangeValue) => value === 'missing' ? 'Missing' : value === 'empty' ? 'Verified empty'
-    : fields.map(key => label(key) + ' ' + format(key, value[key])).join(' · ')
+    : fields.map(key => label(key, value.partialStart) + ' ' + format(key, value[key])).join(' · ')
   if (typeof before === 'string' || typeof after === 'string') return describe(before) + ' → ' + describe(after)
-  return fields.filter(key => before[key] !== after[key]).map(key =>
-    label(key) + ' ' + format(key, before[key]) + ' → ' + format(key, after[key])).join(' · ')
+  return fields.flatMap(key => {
+    const from = label(key, before.partialStart)
+    const to = label(key, after.partialStart)
+    if (from === to && before[key] === after[key]) return []
+    return from + ' ' + format(key, before[key]) + ' → ' + (from === to ? '' : to + ' ') + format(key, after[key])
+  }).join(' · ')
 }
 
 function describeChange(change: Change, tick: number, quotes: boolean): string {
@@ -365,7 +370,8 @@ export class Inspector {
     const coverage = priced + ' of ' + slots.length + ' ' + unit + (slots.length === 1 ? '' : 's') +
       (this.quotes ? ' with quotes' : ' with prices')
     const total = bar && (this.quotes ? bar.volume + (bar.volume === 1 ? ' quote' : ' quotes') : 'Volume ' + bar.volume)
-    const prices = bar ? total + ' · High ' + price(bar.high, tick) + ' · Low ' + price(bar.low, tick) : 'No prices recorded'
+    const first = detail.seen && source.partialStart && bar ? ' · First quote ' + price(bar.open, tick) : ''
+    const prices = bar ? total + first + ' · High ' + price(bar.high, tick) + ' · Low ' + price(bar.low, tick) : 'No prices recorded'
     let note = ''
     if (firstMs !== undefined) {
       const time = this.zone.clock(firstMs, true, base % 1000 !== 0) + ' ' + this.zone.label
@@ -483,13 +489,14 @@ export class Inspector {
       : [candle.forming ? 'Forming' : 'Closed', count, coverageNotes(c)]
     setText(this.coverage, status.filter(Boolean).join(' · '))
     const fields = bar ? ['O', 'H', 'L', 'C'].map((key, i) =>
-      key + ' ' + price([bar.open, bar.high, bar.low, bar.close][i], tick)).join('  ') : 'No prices'
+      key + ' ' + (i === 0 && candle.partialStart ? '–' : price([bar.open, bar.high, bar.low, bar.close][i], tick))
+    ).join('  ') : 'No prices'
     const prices = overlap ? (source === 'history' ? 'Published OHLC' : 'Published and observed OHLC') : type
     const total = overlap && this.quotes && source === 'history' ? 'No quote count in history'
       : volumeText(volume, seconds ? 0 : c.expected)
     setText(this.prices, recorded ? fields : fields + ' · ' + total)
     const sourceLabel = this.state.receiptTime && !detail ? 'Quote arrival time at the relay' : prices
-    const start = candle.partialStart && 'Quotes started mid-minute. The open is provisional.'
+    const start = candle.partialStart && bar && 'First quote ' + price(bar.open, tick) + ' · Waiting for the opening price.'
     setText(this.sourceText, [sourceLabel, start, candle.stale && 'Stale history', context].filter(Boolean).join(' · '))
 
     // The displayed price history and a previously pinned strip can change
@@ -517,7 +524,7 @@ export class Inspector {
       if (this.missingMinutes) this.missingMinutes.hidden = seconds
       this.hint.classList.toggle('wc-partial-start', partialStart)
       if (partialStart) {
-        setText(this.hint, 'Partial start · Quotes began mid-minute.')
+        setText(this.hint, 'Partial start · Waiting for the opening price.')
       } else if (waiting) {
         setText(this.hint, this.state.minuteFrontierMs !== null
           ? 'Minute history has no second-level evidence. Choose 1m or longer to view it.'

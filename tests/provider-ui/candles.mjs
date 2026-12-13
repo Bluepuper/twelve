@@ -23,6 +23,46 @@ export const renderedCandles = canvas => canvas.evaluate(el => {
   return candles.map(({ color, left, right }) => ({ color, x: (left + right + 1) / 2 * scale }))
 })
 
+// The partial candle's amber price mark and diamond use the same color.
+// Read the price mark above the diamond to distinguish their shapes.
+export const renderedPartialCandle = (canvas, center, pitch) => canvas.evaluate((el, { center, pitch }) => {
+  const { width, height } = el.getBoundingClientRect()
+  const dx = el.width / width
+  const dy = el.height / height
+  const plotBottom = height - 37
+  const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d', { willReadFrequently: true })
+  ctx.drawImage(el, 0, 0)
+  const { data } = ctx.getImageData(0, 0, el.width, el.height)
+  const amber = (x, y) => {
+    const i = (y * el.width + x) * 4
+    return data[i] === 163 && data[i + 1] === 91 && data[i + 2] === 0 && data[i + 3] === 255
+  }
+  const left = Math.round((center - 2) * dx)
+  const wickRight = Math.round((center + 2) * dx)
+  const right = Math.round((center + pitch / 2) * dx)
+  const wick = []
+  const tick = []
+  for (let y = 0; y < Math.round((plotBottom - 24) * dy); y++) {
+    let atCenter = false
+    for (let x = left; x <= wickRight; x++) atCenter ||= amber(x, y)
+    if (atCenter) wick.push(y)
+    let tickWidth = 0
+    for (let x = wickRight + 1; x < right; x++) if (amber(x, y)) tickWidth++
+    if (atCenter && tickWidth >= Math.ceil(dx)) tick.push(y)
+  }
+  let marker = false
+  for (let y = Math.round((plotBottom - 22) * dy); y < Math.round((plotBottom - 12) * dy); y++) {
+    for (let x = left; x <= wickRight; x++) marker ||= amber(x, y)
+  }
+  return {
+    marker,
+    wickHeight: wick.length / dy,
+    wickBottom: wick.length ? (wick.at(-1) + .5) / dy : null,
+    tickY: tick.length ? (tick[0] + tick.at(-1) + 1) / (2 * dy) : null,
+    tickHeight: tick.length / dy,
+  }
+}, { center, pitch })
+
 // Sample the bottom marker and diagonal hatch at known UTC candle centers.
 export const renderedCoverage = (canvas, centers) => canvas.evaluate((el, centers) => {
   const { width, height } = el.getBoundingClientRect()

@@ -82,11 +82,14 @@ export function readEvidence(data: Data, startMs: number, endMs: number, upper: 
     }
     slots.push(slot)
   }
-  const bar = data.liveBucket(startMs, endMs - startMs)?.bar
-  return {
+  const bucket = data.liveBucket(startMs, endMs - startMs)
+  const bar = bucket?.bar
+  const evidence: Evidence = {
     slots, bar: bar ? { ...bar } : null, cursor: { ...data.cursor! },
     inspection: evaluate(slots, upper, lower, tickSize),
   }
+  if (bucket?.partialStart) evidence.partialStart = true
+  return evidence
 }
 
 export function refresh(data: Data, detail: Detail): Detail {

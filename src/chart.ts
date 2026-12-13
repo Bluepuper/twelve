@@ -251,13 +251,15 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
     setText(time, date + zone.clock(info.timeMs, (info.durationMs ?? state.timeframeMs) < 60_000) + ' ' + zone.label)
     setText(quality, info.status)
     quality.classList.toggle('wc-neutral', quotes && !['Incomplete', 'Stale history', 'Partial start'].includes(info.status))
-    const context = info.history ? [info.coverage, 'No second-level evidence in published OHLC'].filter(Boolean).join(' · ') : ''
+    const context = info.partialStart ? 'Opening price unavailable in these quotes.'
+      : info.history ? [info.coverage, 'No second-level evidence in published OHLC'].filter(Boolean).join(' · ') : ''
     if (quality.title !== context) quality.title = context
     setText(pointerPrice, info.pointerPrice ? 'Pointer ' + info.pointerPrice : '')
     const b = info.bar
     const numbers = b ? [b.open, b.high, b.low, b.close, b.volume] : []
     for (let i = 0; i < values.length; i++) {
-      const label = !b || (i === 4 && info.history) ? '–' : i === 4 ? String(numbers[i]) : price(numbers[i], tick)
+      const label = !b || (i === 0 && info.partialStart) || (i === 4 && info.history) ? '–'
+        : i === 4 ? String(numbers[i]) : price(numbers[i], tick)
       setText(values[i], label)
     }
     // Announce deliberate keyboard steps without narrating every pointer or stream update.

@@ -145,6 +145,25 @@ test('sparse seconds are separate from published OHLC, with explicit gaps, empti
   assert.ok(!corrected.provisionalOpen && !corrected.provisionalClose)
 })
 
+test('only a flagged partial start hides the magnified open until the published minute arrives', () => {
+  const slots = Array.from({ length: 900 }, (_, i) => missing(i * S))
+  slots[25] = { ...flat(25 * S, 102), partialStart: true }
+  slots[85] = flat(85 * S, 103)
+  const { state, input } = load(slots, S, true)
+  const [partial, sparse] = state.magnifyAt(0).minutes
+  assert.equal(partial.partialStart, true)
+  assert.equal(partial.bar.open, 102)
+  assert.ok(partial.provisionalOpen && sparse.provisionalOpen)
+  assert.equal(sparse.partialStart, undefined)
+
+  assert.ok(input.setMinutes(history([flat(0, 98)])))
+  const [published] = state.magnifyAt(0).minutes
+  assert.equal(published.partialStart, undefined)
+  assert.equal(published.provisionalOpen, false)
+  assert.equal(published.bar.open, 98)
+  assert.deepEqual(state.recordedSecondsAt(0)[25], slots[25])
+})
+
 test('published OHLC cannot close pending seconds, and a preview in a gap leaves accepted detail alone', () => {
   const { state, input, snapshot } = load([flat(0), empty(S)], S, true)
   assert.ok(input.setMinutes(history([flat(0, 101), flat(14 * M, 102)])))

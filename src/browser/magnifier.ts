@@ -9,13 +9,13 @@ const interval = 15 * minute
 const utc = new ChartTime()
 const gap = { missing: 'Missing minute', empty: 'Verified empty', expired: 'Expired minute' }
 
-function prices(bar: Bar | null, tick: number): string[] {
+function prices(bar: Bar | null, tick: number, partialStart = false): string[] {
   if (!bar) return ['No prices']
   return (['open', 'high', 'low', 'close'] as const).map(key =>
-    key[0].toUpperCase() + ' ' + price(bar[key], tick))
+    key === 'open' && partialStart ? 'O –' : key[0].toUpperCase() + ' ' + price(bar[key], tick))
 }
 
-function coverage(cell: MagnifiedMinute, slot: MagnifiedSecond | null, quotes: boolean): string {
+function coverage(cell: MagnifiedMinute, slot: MagnifiedSecond | null, quotes: boolean, tick: number): string {
   const { kind, seconds, source } = cell
   if (kind === 'missing' || kind === 'empty' || kind === 'expired') return gap[kind]
   const observed = quotes ? 'Received quotes' : 'Observations'
@@ -26,7 +26,8 @@ function coverage(cell: MagnifiedMinute, slot: MagnifiedSecond | null, quotes: b
   ] : [
     cell.high && 'Candle high', cell.low && 'Candle low',
     source === 'history' ? 'Minute history' : observed, cell.stale && 'Stale history',
-    kind === 'partial' && 'Partial', cell.provisionalOpen && 'Provisional open',
+    kind === 'partial' && (cell.partialStart ? 'Partial start' : 'Partial'),
+    cell.partialStart && cell.bar ? 'First quote ' + price(cell.bar.open, tick) : cell.provisionalOpen && 'Provisional open',
     cell.provisionalClose && 'Provisional close',
   ]
   if (seconds) {
@@ -298,8 +299,8 @@ export class Magnifier {
     const slot = slots && slots[this.second!]
     const tick = this.state.series!.tickSize
     const time = utc.clock(slot?.startMs ?? cell.startMs, !!slot) + ' UTC'
-    const values = prices(slot ? 'open' in slot ? slot : null : cell.bar, tick)
-    const status = coverage(cell, slot, this.quotes)
+    const values = prices(slot ? 'open' in slot ? slot : null : cell.bar, tick, !slot && cell.partialStart)
+    const status = coverage(cell, slot, this.quotes, tick)
     const resolution = slot ? '60 × 1s' : '15 × 1m'
     setText(this.bounds, utc.clock(startMs) + '–' + utc.clock(endMs) + ' UTC')
     setText(this.summary, utc.date(startMs) + ' · ' + resolution)

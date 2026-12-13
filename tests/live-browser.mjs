@@ -11,6 +11,7 @@ import { renderedCandles } from './provider-ui/candles.mjs'
 const directory = 'evidence/history'
 const viewport = { width: 1366, height: 768 }
 const requests = { rest: 0, sockets: 0, subscriptions: 0 }
+const historyStarts = []
 let stage = 'setup'
 
 // The chart writes its readout and status in the same animation frame as
@@ -39,8 +40,9 @@ async function viewer(browser, origin, apiKey, name) {
   await page.addInitScript(markDraws)
   const stats = { bars: 0, quotes: 0, snapshots: 0, advances: 0, errors: 0, unsafe: 0 }
   const quoteMinutes = new Set()
+  const partialStarts = new Set()
   const history = Promise.withResolvers()
-  let frontier, published, partialMinute
+  let frontier, published, firstHistoryAt
   page.on('console', () => stats.errors++)
   page.on('pageerror', () => stats.errors++)
   page.on('request', req => {
@@ -53,13 +55,14 @@ async function viewer(browser, origin, apiKey, name) {
       const { type, data, timestampMs, partialStart } = JSON.parse(payload)
       if (type === 'minutes') {
         stats.bars = data.bars.length
+        firstHistoryAt ??= Date.now()
         published ??= new Set(data.bars.map(bar => bar.startMs / 60_000))
         history.resolve()
       }
       if (type === 'quote') {
         stats.quotes++
         const minute = Math.floor(timestampMs / 60_000)
-        if (partialStart && !quoteMinutes.size) partialMinute = minute
+        if (partialStart) partialStarts.add(minute)
         quoteMinutes.add(minute)
       }
       if (type === 'snapshot') {
@@ -89,20 +92,28 @@ async function viewer(browser, origin, apiKey, name) {
   assert.ok(stats.bars > 0 && stats.bars <= 1440 && stats.visible > 1)
   stats.requests = Object.fromEntries(Object.keys(before).map(k => [k, requests[k] - before[k]]))
   await assertLayout(page)
-  // A whole gap permits two attempts. A mid-minute subscription can
-  // trigger one early refresh after a later provider minute arrives.
-  function repairBudget() {
-    let previous = Math.max(...published), gaps = 0
-    for (const minute of quoteMinutes) {
-      for (let t = previous + 1; t < minute; t++) {
-        if (published.has(t)) continue
-        gaps++
-        break
+  // Publication checks may run during a warm join or a quiet stream.
+  // Count only checks whose UTC deadlines have actually passed.
+  function repairBudget(now) {
+    let previous = Math.max(...published)
+    const missing = new Set()
+    const checkGap = end => {
+      for (let t = previous + 1; t < end; t++) {
+        if (!published.has(t) && !quoteMinutes.has(t)) missing.add(t)
       }
+    }
+    checkGap(Math.floor(firstHistoryAt / 60_000))
+    for (const minute of quoteMinutes) {
+      checkGap(minute)
       previous = minute
     }
-    const partial = partialMinute !== undefined && !published.has(partialMinute) && previous > partialMinute
-    return 2 * gaps + (partial ? 1 : 0)
+    for (const minute of partialStarts) if (!published.has(minute)) missing.add(minute)
+    let budget = 0
+    for (const minute of missing) {
+      const age = now - (minute + 1) * 60_000
+      budget += [20_000, 80_000, 120_000].filter(delay => age >= delay).length
+    }
+    return budget
   }
   return { page, stats, repairBudget, async verify() {
     await page.waitForFunction(() => performance.getEntriesByName('liveClose').length, null, { timeout: 150_000 })
@@ -127,6 +138,7 @@ async function run() {
   try {
     server = await startServer({ port: 0, apiKey,
       fetchHistory(url, options) {
+        historyStarts.push(Date.now())
         requests.rest++
         return fetch(url, options)
       },
@@ -143,9 +155,8 @@ async function run() {
     })
     const cold = await viewer(browser, server.origin, apiKey, 'cold')
     const warm = await viewer(browser, server.origin, apiKey, 'warm')
-    assert.equal(cold.stats.requests.rest, 1)
-    assert.equal(warm.stats.requests.rest, 0)
-    assert.equal(warm.stats.bars, cold.stats.bars)
+    assert.ok(requests.rest >= 1 && requests.rest <= 1 + cold.repairBudget(Date.now()))
+    if (requests.rest === 1) assert.equal(warm.stats.bars, cold.stats.bars)
     stage = 'live progress'
     console.log('History visible on both pages. Waiting for an advancing live update.')
     const deadline = Date.now() + 160_000
@@ -167,7 +178,12 @@ async function run() {
     assert.equal(requests.sockets, 1)
     assert.equal(requests.subscriptions, 1)
     const possibleBatches = Math.floor((Date.now() - Date.parse(startedAt)) / 180_000)
-    assert.ok(requests.rest <= 1 + cold.repairBudget() + possibleBatches)
+    assert.ok(requests.rest <= 1 + cold.repairBudget(Date.now()) + possibleBatches)
+    for (let i = 1; i < historyStarts.length; i++) {
+      // Allow for a few ms between scheduling a request and entering fetch.
+      assert.ok(historyStarts[i] - historyStarts[i - 1] >= 9_950)
+      if (i >= 2) assert.ok(historyStarts[i] - historyStarts[i - 2] >= 59_950)
+    }
     assert.equal(cold.stats.errors + warm.stats.errors + cold.stats.unsafe + warm.stats.unsafe, 0)
     await cold.page.screenshot({ path: directory + '/desktop.png', fullPage: true })
     await page.screenshot({ path: directory + '/narrow.png', fullPage: true })

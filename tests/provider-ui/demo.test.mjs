@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { startServer } from '../../server/server.mjs'
 import { assertLayout, button, reading } from '../acceptance/interactions.mjs'
-import { renderedCandles, renderedCoverage } from './candles.mjs'
+import { renderedCandles, renderedCoverage, renderedPartialCandle } from './candles.mjs'
 import { capturePriceBadge, renderedPriceMarker } from './live-marker.mjs'
 import { assertChartUnmoved, inspectEmptyChart } from './startup.mjs'
 
@@ -547,7 +547,7 @@ test('warm reload keeps published candle boundaries when the relay restores spar
   assert.deepEqual(await reading(page), ['100001.00', '100002.00', '100001.00', '100002.00', '2'])
 })
 
-test('the first partial minute stays marked for warm viewers until published OHLC replaces it', { timeout }, async t => {
+test('the first partial minute shows observed prices until published OHLC reaches both viewers', { timeout }, async t => {
   for (const phone of [false, true]) await t.test(phone ? '320 CSS px' : '1280 CSS px', async t => {
     const joinedAt = historyTime + 25_000
     let now = joinedAt
@@ -559,7 +559,10 @@ test('the first partial minute stays marked for warm viewers until published OHL
       clock: true,
       phone,
       now: () => now,
-      beforeOpen: viewer => viewer.clock.setSystemTime(now),
+      async beforeOpen(viewer) {
+        await viewer.clock.setSystemTime(now)
+        await capturePriceBadge(viewer)
+      },
       fetchHistory: async () => ++fetches === 1 ? historyResponse([previous]) : refresh.promise,
     })
     const upstream = await next()
@@ -569,7 +572,7 @@ test('the first partial minute stays marked for warm viewers until published OHL
     assert.equal(previousClose, '47845.10')
 
     upstream.accept()
-    const burst = [47905.01, 47933.68, ...Array.from({ length: 32 }, (_, i) => 47906 + i / 10), 47901.73]
+    const burst = [47905.01, 47933.68, 47880.48, ...Array.from({ length: 31 }, (_, i) => 47906 + i / 10), 47901.73]
     for (const [i, value] of burst.entries()) {
       now = joinedAt + i * 1000
       upstream.quote(0, value)
@@ -578,49 +581,53 @@ test('the first partial minute stays marked for warm viewers until published OHL
     await page.locator('.wc-time').filter({ hasText: /^10:42 UTC$/ }).waitFor()
     await paint(page)
     assert.equal(await page.locator('#quote-time').getAttribute('datetime'), '2025-05-01T10:42:00.000Z')
-    assert.deepEqual(await reading(page), ['47905.01', '47933.68', '47901.73', '47901.73', '35'])
+    const observed = ['–', '47933.68', '47880.48', '47901.73', '35']
+    assert.deepEqual(await reading(page), observed)
+    assert.equal(await quality(page).innerText(), 'Partial start')
 
     now = historyTime + minuteMs
     await page.clock.setSystemTime(now)
-    upstream.quote(60, 47902.02)
-    await page.locator('#quote-price').filter({ hasText: /^\$47,902\.02$/ }).waitFor()
+    // Matching the next quote to the observed close gives the tick an
+    // independent price reference in the canvas badge.
+    upstream.quote(60, 47901.73)
+    const nextMinute = '#quote-time[datetime="2025-05-01T10:43:00.000Z"]'
+    await page.locator(nextMinute).waitFor()
     const warm = await open('/demo/')
-    await warm.locator('#quote-price').filter({ hasText: /^\$47,902\.02$/ }).waitFor()
+    await warm.locator(nextMinute).waitFor()
     assert.equal(subscriptions.length, 1)
     assert.equal(connections.length, 2)
     assert.equal(historyRequests.length, 1)
-
-    const hasPartialMarker = (canvas, center) => canvas.evaluate((el, center) => {
-      const { width, height } = el.getBoundingClientRect()
-      const dx = el.width / width
-      const dy = el.height / height
-      const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d', { willReadFrequently: true })
-      ctx.drawImage(el, 0, 0)
-      const { data } = ctx.getImageData(Math.round((center - 4) * dx), Math.round((height - 64) * dy),
-        Math.round(8 * dx), Math.round(27 * dy))
-      for (let i = 0; i < data.length; i += 4) {
-        if (data[i] === 163 && data[i + 1] === 91 && data[i + 2] === 0 && data[i + 3] === 255) return true
-      }
-      return false
-    }, center)
 
     const views = []
     for (const viewer of [page, warm]) {
       const canvas = viewer.locator('canvas.wc-main')
       await viewer.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
+      await paint(viewer)
       const candles = await renderedCandles(canvas)
-      assert.deepEqual(candles.map(({ color }) => color), ['up', 'down', 'up'])
-      const { x } = candles[1]
-      assert.ok(await hasPartialMarker(canvas, x), 'The first closed minute shows its amber diamond')
+      assert.deepEqual(candles.map(({ color }) => color), ['up', 'up'])
+      const [historical, forming] = candles
+      const pitch = (forming.x - historical.x) / 2
+      const x = historical.x + pitch
+      const partial = await renderedPartialCandle(canvas, x, pitch)
+      assert.ok(partial.marker, 'The partial minute retains its amber diamond')
+      assert.ok(partial.wickHeight > 20, 'The observed high–low range has an amber wick')
+      assert.ok(partial.tickHeight > 0 && partial.tickHeight <= 3, 'The wick has a short last-price tick')
+      const last = await renderedPriceMarker(canvas, forming.x)
+      assert.equal(last.text, observed[3])
+      assert.ok(Math.abs(partial.tickY - last.y) <= 2, 'The tick aligns with the observed close')
+      assert.ok(partial.wickBottom > last.y + 20, 'The wick reaches below the close to the observed low')
+
       await locateCandle(canvas, x, phone ? 'tap' : 'click')
       await viewer.locator('.wc-time').filter({ hasText: /^10:42 UTC$/ }).waitFor()
       assert.equal(await quality(viewer).innerText(), 'Partial start')
-      assert.match(await viewer.locator('.wc-candle-source').innerText(), /Quotes started mid-minute\. The open is provisional\./)
-      assert.deepEqual(await reading(viewer), ['47905.01', '47933.68', '47901.73', '47901.73', '35'])
-      views.push({ viewer, canvas, x, candles, node: await canvas.elementHandle(), bounds: await canvas.boundingBox() })
+      assert.match(await viewer.locator('.wc-candle-source').innerText(), /First quote 47905\.01/)
+      assert.match(await viewer.locator('.wc-candle-prices').innerText(), /^O –\s+H 47933\.68\s+L 47880\.48\s+C 47901\.73/)
+      assert.deepEqual(await reading(viewer), observed)
+      views.push({ viewer, canvas, x, pitch, centers: [historical.x, x, forming.x],
+        node: await canvas.elementHandle(), bounds: await canvas.boundingBox() })
     }
 
-    now = joinedAt + minuteMs - 1
+    now = historyTime + minuteMs + 20_000 - 1
     await Promise.all([page, warm].map(viewer => viewer.clock.setSystemTime(now)))
     upstream.quote(60, 47902.03)
     await page.locator('#quote-price').filter({ hasText: /^\$47,902\.03$/ }).waitFor()
@@ -634,15 +641,28 @@ test('the first partial minute stays marked for warm viewers until published OHL
     refresh.resolve(historyResponse([published, previous]))
 
     for (const view of views) {
-      const { viewer, canvas, x, candles } = view
+      const { viewer, canvas, x, pitch, centers } = view
       await quality(viewer).filter({ hasText: /^History$/ }).waitFor()
       assert.equal(await viewer.locator('.wc-time').innerText(), '10:42 UTC')
-      assert.deepEqual(await reading(viewer), [previousClose, '47933.76', '47845.09', '47901.73', '–'])
-      assert.doesNotMatch(await viewer.locator('.wc-candle-source').innerText(), /The open is provisional/)
+      const publishedReading = [previousClose, '47933.76', '47845.09', '47901.73', '–']
+      assert.deepEqual(await reading(viewer), publishedReading)
+      assert.match(await viewer.locator('.wc-candle-prices').innerText(), /^O 47845\.10\s+H 47933\.76\s+L 47845\.09\s+C 47901\.73/)
+      const change = await viewer.locator('.wc-latest-display').innerText()
+      assert.match(change, /Source change.*First quote 47905\.01 → Open 47845\.10/)
+      assert.doesNotMatch(change, /Open 47905\.01/)
       const repaired = await renderedCandles(canvas)
       assert.deepEqual(repaired.map(({ color }) => color), ['up', 'up', 'up'])
-      assert.ok(repaired.every((candle, i) => Math.abs(candle.x - candles[i].x) <= 1))
-      assert.equal(await hasPartialMarker(canvas, x), false)
+      assert.ok(repaired.every((candle, i) => Math.abs(candle.x - centers[i]) <= 1))
+      const partial = await renderedPartialCandle(canvas, x, pitch)
+      assert.equal(partial.marker, false)
+      assert.equal(partial.wickHeight, 0)
+      assert.equal(partial.tickY, null)
+      if (phone) await canvas.press('Escape')
+      else await viewer.mouse.move(0, 0)
+      await paint(viewer)
+      assert.equal(await quality(viewer).innerText(), 'History')
+      assert.equal(await viewer.locator('.wc-time').innerText(), '10:42 UTC')
+      assert.deepEqual(await reading(viewer), publishedReading)
       await assertChartUnmoved(viewer, view)
     }
     now += minuteMs
@@ -684,13 +704,21 @@ test('a bounded history repair fills only the published UTC handoff minute', { t
     assert.equal(historyRequests.length, 1)
     upstream.accept()
     upstream.quote(5, 100003)
+    now = historyTime + 20_000 - 1
     upstream.quote(5, 99996)
     await page.getByText('$99,996.00', { exact: true }).waitFor()
     await quality.filter({ hasText: /^Forming$/ }).waitFor()
-    const live = ['100003.00', '100003.00', '99996.00', '99996.00', '2']
+    await paint(page)
+    assert.deepEqual(await reading(page), ['100003.00', '100003.00', '99996.00', '99996.00', '2'])
+    assert.equal(historyRequests.length, 1)
+    now++
+    upstream.quote(5, 99997)
+    await page.getByText('$99,997.00', { exact: true }).waitFor()
+    await until(() => historyRequests.length === 2)
+    assert.match(await page.locator('#quote-time').innerText(), /10:42:05 UTC/)
+    await paint(page)
+    const live = ['100003.00', '100003.00', '99996.00', '99997.00', '3']
     assert.deepEqual(await reading(page), live)
-    if (phone) await until(() => historyRequests.length === 2)
-    else assert.equal(historyRequests.length, 1)
     now = historyTime + minuteMs
     upstream.quote(60, 99995)
     await page.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
@@ -718,7 +746,6 @@ test('a bounded history repair fills only the published UTC handoff minute', { t
     assert.equal(await quality.innerText(), 'Sparse quotes')
     await at(seamX, '10:41', empty)
     await page.mouse.move(0, 0)
-    await until(() => historyRequests.length === 2)
 
     // The overlap is one published minute, and the older missing minute
     // remains absent. The handoff prices differ from both neighbors.

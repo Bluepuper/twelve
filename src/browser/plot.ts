@@ -9,7 +9,7 @@ export type PointerMark = { x: number, y: number } | { timeMs: number, located?:
 type Guide = { timeMs: number, price?: number }
 export type Reading = {
   timeMs: number, bar: Bar | null, status: string, pointerPrice?: string, history?: Bucket['history']
-  coverage?: string, durationMs?: number
+  coverage?: string, durationMs?: number, partialStart?: true
 }
 const { grid, axis, accent, ink, up, down } = palette
 
@@ -39,7 +39,8 @@ const coverageLabel = { forming: 'Forming', incomplete: 'Incomplete', sparse: 'S
 function reading(bucket: Bucket): Reading {
   const coverage = coverageLabel[bucket.state]
   if (bucket.partialStart) {
-    return { timeMs: bucket.startMs, bar: bucket.bar, history: bucket.history, coverage, status: 'Partial start' }
+    return { timeMs: bucket.startMs, bar: bucket.bar, history: bucket.history, coverage,
+      partialStart: true, status: 'Partial start' }
   }
   if (bucket.history) {
     const source = bucket.history === 'mixed' ? 'Mixed' : 'History'
@@ -128,13 +129,15 @@ export class Plot {
     const bottomY = h + 17.5
     let info: Reading | undefined
     if (detail && state.detail) {
-      // A pin can predate published OHLC. Its readout follows the observed
-      // bars in the strip, while a crosshair always reads the plotted candle.
+      // A repaired selection follows the published candle. A pin still
+      // reads the observations in its strip, which may lack the open.
+      const { seen, now } = state.detail
       const historical = detail.source === 'history' || detail.source === 'mixed'
-      const label = this.quotes ? (state.detail.seen ? 'Pinned quotes' : 'Received quotes') : 'Observations'
+      const label = this.quotes ? (seen ? 'Pinned quotes' : 'Received quotes') : 'Observations'
       const selected = this.quotes ? state.bucket(detail.startMs, detail.endMs - detail.startMs) : null
-      info = { timeMs: detail.startMs, durationMs: detail.endMs - detail.startMs, bar: state.detail.now.bar,
-        status: selected?.partialStart ? 'Partial start'
+      if (!seen && now.partialStart && selected?.history && !selected.partialStart) info = reading(selected)
+      else info = { timeMs: detail.startMs, durationMs: detail.endMs - detail.startMs, bar: now.bar,
+        partialStart: now.partialStart, status: detail.partialStart ? 'Partial start'
           : historical || state.receiptTime ? label : selected ? coverageLabel[selected.state] : '' }
     } else if (latest) info = reading(latest)
     const point = mark && ('timeMs' in mark ?
@@ -255,12 +258,11 @@ export class Plot {
       const bar = bucket.bar
       if (!bar) continue
       const x = tx(bucket.startMs + tf / 2)
-      candle(s, x, py, pitch, bar, bar.close >= bar.open ? up : down)
+      candle(s, x, py, pitch, bar, bar.close >= bar.open ? up : down, bucket.partialStart)
       if (bucket.partialStart) {
-        // Keep the provisional open distinct from both the forming dot and
-        // the missing-minute underline. Its price remains where observed.
+        // Keep the missing open distinct from the forming dot and gap underline.
         const y = h - 17
-        ctx.fillStyle = '#a35b00'
+        ctx.fillStyle = palette.partial
         ctx.beginPath()
         ctx.moveTo(x, y - 4)
         ctx.lineTo(x + 4, y)
