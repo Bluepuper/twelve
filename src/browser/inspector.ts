@@ -1,0 +1,439 @@
+import type { Bar, Bucket, CandleChange, CandleSummary, Change, ChangeValue, ChartState, Detail, Evidence,
+  Inspection, Slot } from '../core/index.js'
+import { button, clock, coverageNotes, duration, el, interval, pressed, price, setText, slotBar, volumeText } from './format.js'
+import { drawStrip, rank, sides } from './strip.js'
+
+const fields = ['open', 'high', 'low', 'close', 'volume'] as const
+const capitalize = (s: string) => s[0].toUpperCase() + s.slice(1)
+const sameBar = (a: Bar | null, b: Bar | null) => fields.every(key => a?.[key] === b?.[key])
+type Item = { time: number, kind: string, text: string, rank?: string, extra?: string }
+
+function outcome(order: Inspection, base: number, quotes: boolean) {
+  const answer = quotes
+    ? { upper: 'Upper seen first', lower: 'Lower seen first', neither: 'Neither level seen', unknown: 'Order unknown' }[order.first]
+    : { upper: 'Upper first', lower: 'Lower first', neither: 'Neither level hit', unknown: 'Order unknown' }[order.first]
+  const hit = order.first === 'upper' || order.first === 'lower' ? order[order.first] : null
+  const time = hit && typeof hit !== 'string' ? clock(hit.observedMs, true, base % 1000 !== 0) : ''
+  return { answer, time }
+}
+
+function difference(before: ChangeValue, after: ChangeValue, tick: number, quotes: boolean): string {
+  const label = (key: typeof fields[number]) => quotes && key === 'volume' ? 'Quotes' : capitalize(key)
+  const format = (key: typeof fields[number], n: number | null) => n === null ? 'unknown'
+    : key === 'volume' ? String(n) : price(n, tick)
+  const describe = (value: ChangeValue) => value === 'missing' ? 'Missing' : value === 'empty' ? 'Verified empty'
+    : fields.map(key => label(key) + ' ' + format(key, value[key])).join(' · ')
+  if (typeof before === 'string' || typeof after === 'string') return describe(before) + ' → ' + describe(after)
+  return fields.filter(key => before[key] !== after[key]).map(key =>
+    label(key) + ' ' + format(key, before[key]) + ' → ' + format(key, after[key])).join(' · ')
+}
+
+function describeChange(change: Change, tick: number, quotes: boolean): string {
+  const value = (slot: Slot) => slotBar(slot) ? slot : 'empty' in slot ? 'empty' : 'missing'
+  return difference(value(change.before), value(change.after), tick, quotes)
+}
+
+function latestText(change: CandleChange, parent: number, tick: number, quotes: boolean): string {
+  const { before, after, parentBefore, parentAfter, startMs, durationMs, count, kind, via } = change
+  const when = clock(startMs, durationMs < 60_000, durationMs % 1000 !== 0) + ' UTC'
+  const action = { correction: 'Correction', backfill: 'Backfill', 'source-change': 'Source change',
+    'history-refresh': 'History refresh' }[kind]
+  const source = { stream: 'Received via stream', history: 'History refresh', recovery: 'First seen during recovery' }[via]
+  const incomplete = [parentBefore, parentAfter].some(value => typeof value === 'object' && value.volume === null)
+  const unit = incomplete ? 'OHLC' : quotes ? 'OHLC and quote count' : 'OHLCV'
+  const period = parent === 60_000 ? 'Minute' : duration(parent) + ' candle'
+  const parentResult = change.parentUnchanged ? period + ' ' + unit + ' unchanged'
+    : parent === durationMs ? '' : period + ' · ' + difference(parentBefore, parentAfter, tick, quotes)
+  return [change.beforePin && 'Before pinning', count > 1 && count + ' changes together · Earliest UTC interval',
+    action + ' at ' + when, difference(before, after, tick, quotes),
+    parentResult, source !== action && source].filter(Boolean).join(' · ')
+}
+
+function items(detail: Detail, source: Evidence, base: number, tick: number, quotes: boolean): Item[] {
+  const list: Item[] = []
+  const time = (t: number) => clock(t, true, base % 1000 !== 0)
+  for (const side of sides) {
+    const hit = source.inspection[side]
+    if (typeof hit === 'string') continue
+    list.push({
+      time: hit.observedMs, rank: rank(source.inspection, side),
+      kind: 'hit wc-' + side,
+      text: capitalize(side) + ' ' + time(hit.observedMs) + (hit.firstProven ? '' : ' · Earlier hit possible'),
+    })
+  }
+  for (const change of detail.changes) {
+    const summary = describeChange(change, tick, quotes)
+    const long = summary.includes(' · ')
+    list.push({
+      time: change.startMs, kind: 'change', text: time(change.startMs) + ' ' + (long ? 'Multiple changes' : summary),
+      extra: long ? summary : undefined,
+    })
+  }
+  // Contiguous gaps and verified empties are distinct runs, even when neither has a price.
+  const slots = source.slots
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i]
+    if (slotBar(slot)) continue
+    const key = 'missing' in slot ? 'missing' : 'empty'
+    let last = i
+    while (last + 1 < slots.length && key in slots[last + 1]) last++
+    const range = time(slot.startMs) + (last > i ? '–' + time(slots[last].startMs) : '')
+    list.push({
+      time: slot.startMs, kind: key === 'missing' ? 'gap' : 'empty',
+      text: (key === 'missing' ? 'Gap ' : 'Verified empty ') + range,
+    })
+    i = last
+  }
+  return list.sort((a, b) => a.time - b.time)
+}
+
+export class Inspector {
+  readonly host: HTMLElement
+  private readonly info: HTMLElement
+  private readonly bounds: HTMLElement
+  private readonly coverage: HTMLElement
+  private readonly prices: HTMLElement
+  private readonly sourceText: HTMLElement
+  private readonly displayChange: HTMLElement
+  private readonly observationChange: HTMLElement
+  private readonly prompt: HTMLElement
+  private readonly hint: HTMLElement
+  private readonly sheet: HTMLElement
+  private readonly title: HTMLElement
+  private readonly interval: HTMLElement
+  private readonly pin: HTMLButtonElement
+  private readonly seen: HTMLButtonElement
+  private readonly now: HTMLButtonElement
+  private readonly summary: HTMLElement
+  private readonly answer: HTMLElement
+  private readonly firstTime: HTMLElement
+  private readonly comparison: HTMLElement
+  private readonly reason: HTMLElement
+  private readonly levels: HTMLInputElement[]
+  private readonly restore: HTMLButtonElement
+  private readonly error: HTMLElement
+  private readonly strip: HTMLCanvasElement
+  private readonly list: HTMLElement
+  private readonly focus: HTMLElement
+  private readonly focused: HTMLElement
+  private readonly extra: HTMLElement
+  private readonly full: HTMLButtonElement
+  private detail: Detail | null = null
+  private displayedLevels: { upper: number, lower: number } | null = null
+  private asSeen = false
+  private focusMs: number | null = null
+  private listItems: Item[] = []
+  private width = 0
+  private height = 0
+  private ratio = 0
+  private dirty = true
+  private source: Evidence | null = null
+
+  constructor(root: HTMLElement, private state: ChartState, signal: AbortSignal, private request: () => void,
+    private quotes = false) {
+    const host = this.host = el(root, 'section', 'wc-inspector')
+    host.setAttribute('aria-label', 'Candle inspector')
+    this.info = el(host, 'div', 'wc-candle-info')
+    this.bounds = el(this.info, 'strong', 'wc-candle-bounds')
+    this.coverage = el(this.info, 'span', 'wc-candle-coverage')
+    this.prices = el(this.info, 'span', 'wc-candle-prices')
+    this.sourceText = el(this.info, 'span', 'wc-candle-source')
+    const latest = el(host, 'div', 'wc-latest')
+    this.displayChange = el(latest, 'div', 'wc-latest-display')
+    this.observationChange = el(latest, 'div', 'wc-latest-observation')
+    this.prompt = el(host, 'div', 'wc-prompt')
+    this.hint = el(this.prompt, 'span')
+    if (quotes) {
+      const key = el(this.prompt, 'div', 'wc-key')
+      el(key, 'span', '', 'Incomplete candle')
+      el(key, 'span', '', 'No prices')
+    }
+    this.sheet = el(host, 'div', 'wc-sheet')
+    this.sheet.hidden = true
+    const head = el(this.sheet, 'div', 'wc-head')
+    const heading = el(head, 'div', 'wc-heading')
+    this.title = el(heading, 'strong', 'wc-title')
+    this.interval = el(heading, 'span', 'wc-interval')
+    this.pin = button(head, 'pin', 'Pin')
+    this.pin.addEventListener('click', () => {
+      if (state.detail?.seen) state.clearPin()
+      else state.pin()
+      const notice = root.querySelector<HTMLElement>('.wc-pin-notice')
+      if (notice) setText(notice, '')
+    }, { signal })
+    this.summary = el(head, 'div', 'wc-changes-summary')
+    this.summary.setAttribute('role', 'status')
+    const versions = el(head, 'div', 'wc-segment wc-versions')
+    versions.setAttribute('role', 'group')
+    versions.setAttribute('aria-label', 'Evidence version')
+    this.seen = button(versions, 'seen', 'As seen')
+    this.now = button(versions, 'now', 'Now')
+    for (const [i, control] of [this.seen, this.now].entries()) {
+      control.addEventListener('click', () => {
+        this.asSeen = i === 0
+        this.request()
+      }, { signal })
+    }
+    const content = el(this.sheet, 'div', 'wc-content')
+    const settings = el(content, 'div', 'wc-results')
+    const live = el(settings, 'div', 'wc-outcome')
+    live.setAttribute('role', 'status')
+    live.setAttribute('aria-atomic', 'true')
+    el(live, 'div', 'wc-question', 'Which came first?')
+    this.answer = el(live, 'h2', 'wc-answer')
+    this.firstTime = el(live, 'div', 'wc-first-time')
+    this.comparison = el(live, 'div', 'wc-comparison')
+    this.reason = el(live, 'div', 'wc-reason')
+    const controls = el(settings, 'div', 'wc-controls')
+    this.levels = sides.map(side => {
+      const label = el(controls, 'label', 'wc-level wc-' + side)
+      el(label, 'span', '', capitalize(side))
+      const input = el(label, 'input')
+      input.type = 'number'
+      input.inputMode = 'decimal'
+      input.dataset.level = side
+      input.setAttribute('aria-label', capitalize(side) + ' level')
+      input.addEventListener('change', this.commit, { signal })
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') { event.preventDefault(); this.commit() }
+        if (event.key === 'Escape') this.resetInputs()
+      }, { signal })
+      return input
+    })
+    this.restore = button(settings, 'restore', 'Restore levels')
+    this.restore.addEventListener('click', () => {
+      state.restoreLevels()
+      this.resetInputs()
+    }, { signal })
+    this.error = el(settings, 'div', 'wc-error')
+    this.error.setAttribute('role', 'alert')
+    const plot = el(content, 'div', 'wc-evidence')
+    this.strip = el(plot, 'canvas', 'wc-strip')
+    this.strip.setAttribute('role', 'img')
+    this.focus = el(plot, 'div', 'wc-focus')
+    this.focus.hidden = true
+    this.focused = el(this.focus, 'span')
+    this.full = button(this.focus, 'close-focus', 'Full interval')
+    this.full.addEventListener('click', () => {
+      const last = this.list.querySelector<HTMLButtonElement>('[aria-pressed=true]')
+      this.focusMs = null
+      last?.focus({ preventScroll: true })
+      this.dirty = true
+      this.request()
+    }, { signal })
+    this.extra = el(plot, 'div', 'wc-extra')
+    this.list = el(plot, 'div', 'wc-events')
+    this.list.setAttribute('role', 'group')
+    this.list.setAttribute('aria-label', 'Observations in time order. Choose one to focus.')
+    this.list.addEventListener('click', event => {
+      const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-event-ms]')
+      if (!btn) return
+      const ms = Number(btn.dataset.eventMs)
+      this.focusMs = this.focusMs === ms ? null : ms
+      this.dirty = true
+      this.request()
+    }, { signal })
+  }
+
+  private commit = () => {
+    try {
+      this.state.setLevels(this.levels[0].valueAsNumber, this.levels[1].valueAsNumber)
+      this.resetInputs()
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err
+      setText(this.error, err.message)
+      for (const input of this.levels) input.setAttribute('aria-invalid', 'true')
+    }
+  }
+
+  private resetInputs(): void {
+    const detail = this.state.detail
+    if (!detail || !this.state.series) return
+    const tick = this.state.series.tickSize
+    this.levels.forEach((input, i) => {
+      input.step = String(tick)
+      input.value = price(detail[sides[i]], tick)
+      input.removeAttribute('aria-invalid')
+    })
+    // Record what was actually committed. A later animation frame for this
+    // edit must not overwrite typing that has already started in the other field.
+    this.displayedLevels = { upper: detail.upper, lower: detail.lower }
+    setText(this.error, '')
+  }
+
+  private updateText(detail: Detail, source: Evidence, base: number, tick: number): void {
+    const { seen, upper, lower, changes } = detail
+    const pinned = !!seen
+    const { inspection: order } = source
+    const resolution = duration(base)
+    const interval = duration(detail.endMs - detail.startMs)
+    setText(this.title, clock(detail.startMs) + ' UTC')
+    setText(this.interval, interval + ' candle · ' + resolution + ' bars')
+    setText(this.pin, pinned ? 'Release candle' : 'Pin')
+    this.pin.title = pinned ? 'Release this pin' : 'Save these levels and observations'
+    pressed(this.pin, pinned)
+    pressed(this.seen, this.asSeen)
+    pressed(this.now, !this.asSeen)
+    this.seen.disabled = !pinned
+    this.seen.title = pinned ? 'Show the original observations' : 'Pin to compare observations'
+    this.now.disabled = !pinned
+    this.summary.dataset.changed = String(changes.length > 0)
+    if (seen && changes.length) {
+      const unit = base === 1000 ? 'second' : 'bar'
+      const was = outcome(seen.inspection, base, this.quotes).answer
+      const now = outcome(detail.now.inspection, base, this.quotes).answer
+      setText(this.summary, changes.length + ' changed ' + unit + (changes.length === 1 ? '' : 's') +
+        (this.quotes ? ' · OHLC and quote count ' : ' · OHLCV ') +
+        (sameBar(seen.bar, detail.now.bar) ? 'unchanged' : 'changed') +
+        (was !== now ? ' · ' + was + ' → ' + now : ''))
+    } else setText(this.summary, pinned ? 'No changes since pinning' : '')
+    const { answer, time } = outcome(order, base, this.quotes)
+    this.answer.dataset.first = order.first
+    setText(this.answer, answer)
+    setText(this.firstTime, time && time + ' UTC')
+    // Describe the other version at the same levels, including edits after pinning.
+    let comparison = ''
+    if (seen && changes.length) {
+      const other = outcome((this.asSeen ? detail.now : seen).inspection, base, this.quotes)
+      if (other.answer !== answer || other.time !== time) {
+        comparison = (this.asSeen ? 'Now' : 'As seen') + ' · ' + other.answer + (other.time && ' at ' + other.time)
+      }
+    }
+    setText(this.comparison, comparison)
+    const reasons: string[] = []
+    if (order.first === 'unknown') reasons.push(order.reason === 'same-slot'
+      ? 'Both levels first appear in the same ' + (base === 1000 ? 'second.' : resolution + ' bar.')
+      : 'Missing coverage could change the order.')
+    if (order.provisionalOpen) reasons.push('The observed open is provisional.')
+    for (const side of sides) {
+      if (order[side] === 'no-hit' && order.first !== 'neither') {
+        reasons.push(capitalize(side) + (this.quotes ? ' level not observed.' : ' level not reached.'))
+      }
+      if (order[side] === 'unknown' && order.first !== 'unknown') reasons.push(capitalize(side) + ' touch unknown due to a gap.')
+    }
+    if (this.quotes) reasons.push('Received quotes only. Market coverage is unverified.')
+    setText(this.reason, reasons.join(' '))
+    this.restore.hidden = !pinned || (upper === detail.originalUpper && lower === detail.originalLower)
+    if (!this.detail || this.detail.startMs !== detail.startMs || this.detail.endMs !== detail.endMs ||
+      this.displayedLevels?.upper !== upper || this.displayedLevels.lower !== lower) this.resetInputs()
+    this.listItems = items(detail, source, base, tick, this.quotes)
+    const focused = this.list.ownerDocument.activeElement as HTMLElement | null
+    const previous = this.list.contains(focused) ? focused?.dataset.eventMs : null
+    const fragment = this.list.ownerDocument.createDocumentFragment()
+    let nextFocus: HTMLButtonElement | undefined
+    for (const item of this.listItems) {
+      const btn = this.list.ownerDocument.createElement('button')
+      btn.type = 'button'
+      btn.className = 'wc-event wc-' + item.kind
+      btn.dataset.eventMs = String(item.time)
+      btn.title = 'Focus on ' + clock(item.time, true) + ' UTC'
+      if (item.rank) el(btn, 'b', '', item.rank)
+      el(btn, 'span', '', item.text)
+      if (btn.dataset.eventMs === previous && !nextFocus) nextFocus = btn
+      fragment.append(btn)
+    }
+    this.list.replaceChildren(fragment)
+    if (previous) (nextFocus ?? this.pin).focus({ preventScroll: true })
+    this.strip.setAttribute('aria-label', resolution + (this.quotes ? ' received quotes. ' : ' source bars. ') + answer + '. ' +
+      this.listItems.filter(item => item.rank).map(item => item.text).join('. '))
+  }
+
+  private showCandle(candle: CandleSummary | null, hover: boolean): void {
+    this.info.hidden = !candle
+    if (!candle) {
+      setText(this.displayChange, '')
+      setText(this.observationChange, '')
+      return
+    }
+    const { startMs, endMs, bar, coverage: c, source, volume, change } = candle
+    const tick = this.state.series!.tickSize
+    const type = { history: 'Minute history', mixed: 'Mixed history and live observations',
+      live: this.quotes ? 'Received quotes' : 'Live observations', none: '' }[source]
+    const historical = source === 'history' || source === 'mixed'
+    const detail = hover ? null : this.state.detail
+    const overlap = historical && !!detail
+    const evidence = this.quotes ? 'quotes' : 'observations'
+    const order = overlap ? 'Order uses ' + (detail.seen ? 'pinned ' : 'received ') + evidence + '.'
+      : historical ? 'No second-level evidence.' : ''
+    const count = c.expected ? c.priced + ' of ' + c.expected + (c.expected === 1 ? ' minute' : ' minutes') + ' with prices' : ''
+    setText(this.bounds, (hover ? 'Hover · ' : '') + interval(startMs, endMs))
+    setText(this.coverage, [candle.forming ? 'Forming' : 'Closed', count, coverageNotes(c)].filter(Boolean).join(' · '))
+    const fields = bar ? ['O', 'H', 'L', 'C'].map((key, i) =>
+      key + ' ' + price([bar.open, bar.high, bar.low, bar.close][i], tick)).join('  ') : 'No prices'
+    const prices = overlap ? (source === 'history' ? 'Published OHLC' : 'Published and observed OHLC') : type
+    const total = overlap && this.quotes && source === 'history' ? 'No quote count in history' : volumeText(volume, c.expected)
+    setText(this.prices, fields + ' · ' + total)
+    setText(this.sourceText, [prices, candle.stale && 'Stale history', order].filter(Boolean).join(' · '))
+
+    // The displayed price history and a previously pinned strip can change
+    // independently. Ordinary live candles need just one change record.
+    const separate = detail?.seen && (historical || change?.kind === 'source-change')
+    const observed = separate && detail.observationChange
+    const describe = (value: CandleChange) => latestText(value, endMs - startMs, tick, this.quotes)
+    setText(this.displayChange, change ? (separate ? 'Chart prices · ' : '') + describe(change) : '')
+    setText(this.observationChange, observed ? 'Pinned ' + evidence + ' · ' + describe(observed) : '')
+  }
+
+  render(dpr: number, hoverMs?: number, history?: Bucket['history']): void {
+    const detail = this.state.detail
+    const selected = this.state.candle
+    const hover = hoverMs !== undefined && hoverMs !== selected?.startMs && !detail?.seen
+      ? this.state.candleAt(hoverMs) : null
+    this.showCandle(hover ?? selected, !!hover && !!selected)
+    this.prompt.hidden = !!(hover || selected || detail)
+    if (!detail) {
+      if (history) {
+        setText(this.hint, 'Historical minutes have no second-level evidence.')
+      } else if (this.quotes) {
+        const { liveFirstMs, frontierMs, timeframeMs } = this.state
+        const hasClosed = liveFirstMs !== null && frontierMs !== null &&
+          Math.floor(liveFirstMs / timeframeMs) < Math.floor(frontierMs / timeframeMs)
+        setText(this.hint, hasClosed
+          ? 'Select a closed live candle to compare price levels.'
+          : 'Select a ' + duration(timeframeMs) + ' live candle once it closes to compare levels.')
+      } else setText(this.hint, 'Select a candle or gap to inspect it.')
+      if (this.detail) {
+        if (this.sheet.contains(this.sheet.ownerDocument.activeElement)) {
+          this.host.parentElement?.querySelector('canvas')?.focus({ preventScroll: true })
+        }
+        this.dispose()
+        this.sheet.hidden = true
+        this.list.replaceChildren()
+      }
+      return
+    }
+    this.pin.disabled = !detail.seen && !this.state.canPin
+    const { baseMs: base, tickSize: tick } = this.state.series!
+    if (!detail.seen || !this.detail?.seen) this.asSeen = false
+    if (detail.startMs !== this.detail?.startMs || detail.endMs !== this.detail?.endMs) this.focusMs = null
+    const source = this.asSeen && detail.seen ? detail.seen : detail.now
+    if (this.source !== source || detail !== this.detail || this.asSeen !== (this.seen.getAttribute('aria-pressed') === 'true')) {
+      this.sheet.hidden = false
+      this.prompt.hidden = true
+      this.updateText(detail, source, base, tick)
+      this.dirty = true
+    }
+    this.detail = detail
+    this.source = source
+    const rect = this.strip.getBoundingClientRect()
+    if (!this.dirty && this.width === rect.width && this.height === rect.height && dpr === this.ratio) return
+    this.width = rect.width
+    this.height = rect.height
+    this.ratio = dpr
+    this.dirty = false
+    this.focus.hidden = this.focusMs === null
+    setText(this.focused, this.focusMs !== null ? 'Focused on ' + clock(this.focusMs, true, base % 1000 !== 0) + ' UTC' : '')
+    setText(this.extra, this.listItems.find(item => item.time === this.focusMs && item.extra)?.extra ?? '')
+    for (const btn of this.list.querySelectorAll<HTMLButtonElement>('button')) pressed(btn, Number(btn.dataset.eventMs) === this.focusMs)
+    drawStrip(this.strip, dpr, detail, source, base, tick, this.focusMs)
+  }
+
+  dispose(): void {
+    this.detail = this.source = null
+    this.displayedLevels = null
+    this.listItems = []
+    this.focusMs = null
+    this.asSeen = false
+    this.strip.width = this.strip.height = 0
+  }
+}

@@ -1,0 +1,281 @@
+import { priceRange, priceStep, priceY, timeX, xTime, yPrice } from '../core/index.js'
+import type { Bar, Bucket, ChartState, Range } from '../core/index.js'
+import { badge, bold, candle, clamp, font, gapBand, line, palette, surface, type Surface } from './canvas.js'
+import { clock, price } from './format.js'
+
+export type PointerMark = { x: number, y: number } | { timeMs: number, located?: boolean }
+type Guide = { timeMs: number, price?: number }
+export type Reading = {
+  timeMs: number, bar: Bar | null, status: string, pointerPrice?: string, history?: Bucket['history']
+  coverage?: string
+}
+const { grid, axis, accent, ink, up, down } = palette
+
+/** No numeric axes until a closed source bar establishes the scale. */
+function waitingForHistory({ ctx, width, height }: Surface, stale: boolean): void {
+  const x = Math.round(width / 2)
+  const y = Math.round(height / 2) - 17
+  ctx.save()
+  ctx.fillStyle = '#edf3ff'
+  ctx.beginPath()
+  ctx.arc(x, y, 24, 0, 2 * Math.PI)
+  ctx.fill()
+  ctx.lineWidth = 2
+  ctx.lineCap = 'round'
+  ctx.strokeStyle = accent
+  ctx.beginPath()
+  ctx.arc(x, y, 11, 0, 2 * Math.PI)
+  ctx.moveTo(x, y - 6)
+  ctx.lineTo(x, y)
+  ctx.lineTo(x + 4, y + 2.5)
+  ctx.stroke()
+  ctx.textAlign = 'center'
+  ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif'
+  ctx.fillStyle = ink
+  ctx.fillText(stale ? 'Waiting for a connection' : 'Waiting for a closed bar', x, y + 48)
+  ctx.restore()
+}
+
+function timeInterval(msPerLabel: number): number {
+  return ([1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440]
+    .find(m => m * 60_000 >= msPerLabel) ?? 1440) * 60_000
+}
+
+function reading(bucket: Bucket): Reading {
+  const coverage = bucket.state === 'forming' ? 'Forming' : bucket.state === 'incomplete' ? 'Incomplete' : ''
+  if (bucket.history) {
+    const source = bucket.history === 'mixed' ? 'Mixed' : 'History'
+    return { timeMs: bucket.startMs, bar: bucket.bar, history: bucket.history, coverage,
+      status: bucket.stale ? 'Stale history' : source }
+  }
+  return {
+    timeMs: bucket.startMs, bar: bucket.bar,
+    status: coverage || (bucket.bar ? '' : 'No trades'),
+  }
+}
+
+export class Plot {
+  plotWidth = 0
+  plotHeight = 0
+  private range?: Range
+  private gutter = 0
+
+  constructor(readonly canvas: HTMLCanvasElement, private quotes = false) {}
+
+  reset(): void {
+    this.range = undefined
+    this.gutter = 0
+    this.plotWidth = this.plotHeight = 0
+  }
+
+  draw(state: ChartState, dpr: number, mark: PointerMark | null, holdRange: boolean, guide?: Guide) {
+    const waiting = this.quotes && state.displayFrontierMs === null
+    if (this.quotes) this.canvas.classList.toggle('wc-waiting', waiting)
+    const s = surface(this.canvas, dpr)
+    if (!s) return
+    const { ctx, width, height } = s
+    const view = state.viewport
+    const tf = state.timeframeMs
+    const detail = state.candle
+    const tick = state.series?.tickSize ?? .01
+    const fmt = (v: number) => price(v, tick)
+    const buckets = state.visible(1)
+    const last = state.lastPrice
+    let low = Infinity, high = -Infinity
+    let latest: Bucket | undefined
+    for (const bucket of buckets) {
+      if (bucket.startMs + tf <= view.leftMs || bucket.startMs >= view.leftMs + view.spanMs) continue
+      if (!bucket.bar) continue
+      low = Math.min(low, bucket.bar.low)
+      high = Math.max(high, bucket.bar.high)
+      latest = bucket
+    }
+    const next = low <= high ? priceRange(low, high, tick) : this.range ?? priceRange(last ?? 0, last ?? 0, tick)
+    const range = this.range = holdRange && this.range ? {
+      min: Math.min(this.range.min, next.min), max: Math.max(this.range.max, next.max),
+    } : next
+    // Reserve a stable gutter for the series. It can grow to fit wider magnitudes.
+    ctx.font = bold
+    this.gutter = Math.max(this.gutter,
+      ...[range.min, range.max, last ?? 0].map(n => Math.ceil(ctx.measureText(fmt(n)).width + 26)))
+    const w = this.plotWidth = Math.max(1, width - Math.max(this.gutter, width < 480 ? 66 : 78))
+    const h = this.plotHeight = Math.max(1, height - 37)
+    if (waiting) {
+      waitingForHistory(s, state.status.state === 'stale')
+      return {
+        info: undefined,
+        metrics: { width, height, plotWidth: w, plotHeight: h, visibleCount: 0, ...range, ...view },
+      }
+    }
+    const tx = (t: number) => timeX(t, view, w)
+    const py = (v: number) => priceY(v, range, h)
+    const pitch = w * tf / view.spanMs
+    const rightX = w + (width - w) / 2
+    const bottomY = h + 17.5
+    let info: Reading | undefined
+    if (detail && state.detail) {
+      // A pin can predate published OHLC. Its readout follows the observed
+      // bars in the strip, while a crosshair always reads the plotted candle.
+      const historical = detail.source === 'history' || detail.source === 'mixed'
+      const label = this.quotes ? (state.detail.seen ? 'Pinned quotes' : 'Received quotes') : 'Observations'
+      const incomplete = this.quotes && detail.endMs - detail.startMs === tf &&
+        state.bucket(detail.startMs)?.state === 'incomplete'
+      info = { timeMs: detail.startMs, bar: state.detail.now.bar, status: historical ? label : incomplete ? 'Incomplete' : '' }
+    } else if (latest) info = reading(latest)
+    const point = mark && ('timeMs' in mark ?
+      { x: tx(mark.timeMs + tf / 2), y: py(state.bucket(mark.timeMs)?.bar?.close ?? (range.min + range.max) / 2) } : mark)
+    let cross: { x: number, y: number, time: string, price: string } | undefined
+    if (point && point.x >= 0 && point.x < w && point.y >= 0 && point.y < h) {
+      const t = Math.floor(xTime(point.x, view, w) / tf) * tf
+      const bucket = state.bucket(t)
+      const q = fmt(Math.round(yPrice(point.y, range, h) / tick) * tick)
+      const located = mark && 'timeMs' in mark && mark.located && guide
+      if (!located) cross = { x: tx(t + tf / 2), y: point.y, time: clock(t), price: q }
+      info = { ...(bucket ? reading(bucket) : { timeMs: t, bar: null, status: 'No data' }), pointerPrice: located ? undefined : q }
+    }
+    const selectX = detail ? tx((detail.startMs + detail.endMs) / 2) : -Infinity
+    const selected = !!detail && selectX >= 0 && selectX < w
+    const selectedWidth = detail ? Math.max(3, tx(detail.endMs) - tx(detail.startMs)) : 0
+    const measurement = state.range
+    if (measurement) {
+      const from = Math.max(0, tx(measurement.startMs))
+      const to = Math.min(w, tx(measurement.endMs))
+      if (to > from) {
+        ctx.fillStyle = '#edf3ff'
+        ctx.fillRect(from, 0, to - from, h)
+      }
+    }
+    if (selected) {
+      ctx.fillStyle = '#e5eeff'
+      ctx.fillRect(Math.max(0, selectX - selectedWidth / 2), 0, Math.min(selectedWidth, w - selectX + selectedWidth / 2), h)
+      ctx.fillStyle = accent
+      ctx.fillRect(selectX - Math.min(16, selectedWidth) / 2, h - 3, Math.min(16, selectedWidth), 3)
+    }
+    ctx.font = font
+    const timeWidth = Math.ceil(ctx.measureText('00:00').width + 18)
+    const interval = Math.max(tf, timeInterval((timeWidth + (w < 320 ? 12 : 22)) * view.spanMs / w))
+    const labelX = (x: number) => clamp(x, timeWidth / 2 + 2, w - timeWidth / 2 - 2)
+    const selX = labelX(selectX)
+    const guideX = guide ? tx(guide.timeMs) : -Infinity
+    const showGuide = !cross && guideX >= 0 && guideX <= w
+    const cursorX = labelX(cross?.x ?? guideX)
+    const axisY = (y: number) => clamp(y, 12, h - 12)
+    const lastY = last === null ? -Infinity : axisY(py(last))
+    ctx.textAlign = 'center'
+    // A sparse series can have just one quote candle, between widely spaced
+    // ticks on a phone. Reserve its timestamp until an inspection takes over.
+    const quoteX = this.quotes && !cross && !showGuide && !selected && latest ? tx(latest.startMs + tf / 2) : -Infinity
+    const showQuoteTime = quoteX >= 0 && quoteX < w
+    for (let t = Math.ceil((view.leftMs - tf / 2) / interval) * interval; t < view.leftMs + view.spanMs; t += interval) {
+      // Align UTC ticks with the same candle centers as the selected time and crosshair.
+      const x = tx(t + tf / 2)
+      if (x < timeWidth / 2 || x > w - timeWidth / 2) continue
+      line(ctx, x, 0, x, h, grid)
+      if (((cross || showGuide) && Math.abs(x - cursorX) < timeWidth) || (selected && Math.abs(x - selX) < timeWidth)
+        || (showQuoteTime && Math.abs(x - labelX(quoteX)) < timeWidth)) continue
+      ctx.fillStyle = axis
+      ctx.fillText(clock(t), x, bottomY)
+    }
+    ctx.fillStyle = axis
+    if (showQuoteTime && latest) ctx.fillText(clock(latest.startMs), labelX(quoteX), bottomY)
+    ctx.fillText('UTC', rightX, bottomY)
+    const step = priceStep(range, h, tick, 30)
+    const first = Math.ceil(range.min / step)
+    const count = Math.ceil((range.max - range.min) / step)
+    for (let i = 0; i <= count; i++) {
+      const p = (first + i) * step
+      const y = py(p)
+      if (y < 8 || y > h - 8) continue
+      line(ctx, 0, y, w, y, grid)
+      if (Math.abs(y - lastY) < 23 || (cross && Math.abs(y - axisY(cross.y)) < 23)) continue
+      ctx.fillStyle = axis
+      ctx.fillText(fmt(p), rightX, y)
+    }
+    line(ctx, w, 0, w, h, grid)
+    line(ctx, 0, h, w, h, grid)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, 0, w, h)
+    ctx.clip()
+    for (const bucket of buckets) {
+      const x = tx(bucket.startMs + tf / 2)
+      if (bucket.state === 'incomplete') {
+        if (!bucket.bar) gapBand(ctx, x - pitch / 2, 0, pitch, h)
+        ctx.fillStyle = bucket.bar ? '#bd730b' : '#d76451'
+        ctx.fillRect(x - pitch / 2 + 1, h - 3, Math.max(1, pitch - 2), 3)
+      }
+    }
+    if (last !== null && last >= range.min && last <= range.max) {
+      line(ctx, 0, py(last), w, py(last), '#8f9fb5', [3, 4])
+    }
+    for (const bucket of buckets) {
+      const bar = bucket.bar
+      if (!bar) continue
+      const x = tx(bucket.startMs + tf / 2)
+      candle(s, x, py, pitch, bar, bar.close >= bar.open ? up : down)
+      if (bucket.state === 'forming') {
+        ctx.fillStyle = accent
+        ctx.beginPath()
+        ctx.arc(x, h - 7, 2.5, 0, 2 * Math.PI)
+        ctx.fill()
+      }
+    }
+    if (!latest) {
+      ctx.fillStyle = axis
+      ctx.fillText(state.displayFrontierMs === null ? 'Waiting for history' : 'No prices in view', w / 2, h / 2)
+    }
+    if (measurement) {
+      // Boundaries use UTC times directly, never the center of a display
+      // bucket. A range can therefore start and end inside a single candle.
+      const left = tx(measurement.startMs)
+      const right = tx(measurement.endMs)
+      ctx.fillStyle = '#8aaffc'
+      ctx.fillRect(clamp(left, 0, w), 0, clamp(right, 0, w) - clamp(left, 0, w), 2)
+      for (const x of [left, right]) {
+        if (x < 0 || x > w) continue
+        line(ctx, x, 0, x, h, '#6d97f1')
+        ctx.fillStyle = accent
+        ctx.fillRect(x - 2, 0, 4, 10)
+      }
+    }
+    if (state.rangeDraftMs !== null) {
+      const first = tx(state.rangeDraftMs)
+      line(ctx, first, 0, first, h, accent)
+      if (showGuide) {
+        ctx.fillStyle = '#2364ed1a'
+        ctx.fillRect(first, 0, guideX - first, h)
+      }
+    }
+    if (showGuide && guide) {
+      line(ctx, guideX, 0, guideX, h, accent, [4, 3])
+      if (guide.price !== undefined) {
+        ctx.fillStyle = accent
+        ctx.beginPath()
+        ctx.arc(guideX, py(guide.price), 4, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+    if (cross) {
+      line(ctx, cross.x, 0, cross.x, h, '#5975aa', [4, 4])
+      line(ctx, 0, cross.y, w, cross.y, '#5975aa', [4, 4])
+    }
+    ctx.restore()
+    ctx.font = bold
+    if (last !== null && (!cross || Math.abs(lastY - axisY(cross.y)) > 23)) {
+      const prefix = last > range.max ? '↑' : last < range.min ? '↓' : ''
+      badge(ctx, prefix + fmt(last), rightX, lastY, ink, '#fff', width - w - 9)
+    }
+    if (detail && selected && ((!cross && !showGuide) || Math.abs(selX - cursorX) >= timeWidth)) {
+      badge(ctx, clock(detail.startMs), selX, bottomY, accent, '#fff', timeWidth)
+    }
+    if (showGuide && guide) badge(ctx, clock(guide.timeMs), cursorX, bottomY, accent, '#fff', timeWidth)
+    if (cross) {
+      badge(ctx, cross.price, rightX, axisY(cross.y), accent, '#fff', width - w - 9)
+      badge(ctx, cross.time, cursorX, bottomY, accent, '#fff', timeWidth)
+    }
+    return {
+      info,
+      metrics: { width, height, plotWidth: w, plotHeight: h, visibleCount: buckets.length, ...range, ...view },
+    }
+  }
+}

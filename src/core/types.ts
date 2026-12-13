@@ -1,0 +1,183 @@
+// Portable contracts. UTC intervals are always half-open and prices are in
+// consumer units at the boundary. Only the internal store works in ticks.
+export type Series = { symbol: string, baseMs: number, tickSize: number }
+export type Bar = { open: number, high: number, low: number, close: number, volume: number }
+export type Slot = { startMs: number } & (Bar | { empty: true } | { missing: true })
+export type Cursor = { symbol: string, epoch: string, seq: number, closedBeforeMs: number }
+export type Snapshot = Cursor & { fromMs: number, slots: readonly Slot[] }
+export type Mutation = Cursor & { slot: Slot }
+export type MinuteBar = { startMs: number } & Omit<Bar, 'volume'>
+/** Closed, distinct UTC minute bars in one 24-hour window. */
+export type MinuteHistory = { symbol: string, bars: readonly MinuteBar[], stale: boolean }
+export type Input = {
+  setHistory(snapshot: Snapshot): boolean
+  /** Closed minute context. Does not close observations or synchronize the input. */
+  setMinutes?(history: MinuteHistory): boolean
+  push(event: Mutation): void
+  disconnected(): void
+}
+export type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>>
+export type Status = {
+  state: 'loading' | 'live' | 'stale' | 'unverified'
+  newGap?: readonly [number, number]
+}
+export type Hit = { observedMs: number, firstProven: boolean } | 'no-hit' | 'unknown'
+export type Inspection = { upper: Hit, lower: Hit, provisionalOpen: boolean } & (
+  { first: 'upper' | 'lower' | 'neither' } |
+  { first: 'unknown', reason: 'same-slot' | 'missing-coverage' }
+)
+export type Bucket = {
+  startMs: number
+  bar: Bar | null
+  state: 'forming' | 'incomplete' | 'complete'
+  truncated: boolean
+  /** Minute history contributes to OHLC. The bar's volume counts live data only. */
+  history?: 'only' | 'mixed'
+  stale?: boolean
+}
+export type Evidence = {
+  slots: readonly Slot[]
+  bar: Bar | null
+  inspection: Inspection
+  cursor: Cursor
+}
+export type Change = { startMs: number, before: Slot, after: Slot }
+export type Detail = {
+  startMs: number
+  endMs: number
+  upper: number
+  lower: number
+  originalUpper: number
+  originalLower: number
+  now: Evidence
+  seen: Evidence | null
+  changes: readonly Change[]
+  /** Most recent change to observed slots since pinning, independent of
+   * displayed minute history and the cumulative comparison against seen. */
+  observationChange: CandleChange | null
+}
+export type Range = { min: number, max: number }
+export type Viewport = { leftMs: number, spanMs: number, following: boolean }
+export type DrawMetrics = {
+  startTime: number
+  endTime: number
+  width: number
+  height: number
+  plotWidth: number
+  plotHeight: number
+  leftMs: number
+  spanMs: number
+  following: boolean
+  timeframeMs: number
+  visibleCount: number
+  frontierMs: number | null
+  dpr: number
+  min: number
+  max: number
+}
+export type PricePoint = { price: number, timeMs: number }
+/** Priced includes partial minutes with prices. History and live are disjoint. */
+export type Coverage = {
+  expected: number
+  priced: number
+  missing: number
+  empty: number
+  partial: number
+  forming: number
+  expired: number
+  history: number
+  live: number
+}
+export type VolumeSummary = {
+  unit: 'volume' | 'quotes'
+  value: number | null
+  /** Minutes contributing a known total or observed subtotal, including verified zero. */
+  minutes: number
+  partial: boolean
+}
+export type RangeGap = {
+  startMs: number
+  endMs: number
+  kind: 'missing' | 'partial' | 'empty' | 'expired' | 'forming'
+}
+export type Drawdown = {
+  /** Fractional change, e.g. −0.25 for a 25% decline. Times are exclusive minute ends. */
+  ratio: number
+  peak: PricePoint | null
+  trough: PricePoint | null
+  observed: boolean
+  recovery: 'recovered' | 'none' | 'unknown' | 'not-needed'
+  recoveryMs: number | null
+  durationMs: number | null
+}
+export type RangeSummary = {
+  startMs: number
+  endMs: number
+  open: number | null
+  close: number | null
+  returnRatio: number | null
+  high: PricePoint | null
+  low: PricePoint | null
+  coverage: Coverage
+  volume: VolumeSummary
+  drawdown: Drawdown | null
+  gaps: RangeGap[]
+  /** At least one contributing history minute is marked stale by its provider. */
+  stale: boolean
+}
+export type RangeReason = 'set' | 'update' | 'clear' | 'expired' | 'series'
+export type ChangeValue = (Omit<Bar, 'volume'> & { volume: number | null }) | 'empty' | 'missing'
+export type CandleChange = {
+  /** Representative source interval, earliest by UTC for simultaneous changes. */
+  startMs: number
+  durationMs: number
+  kind: 'correction' | 'backfill' | 'source-change' | 'history-refresh'
+  via: 'stream' | 'recovery' | 'history'
+  count: number
+  before: ChangeValue
+  after: ChangeValue
+  parentBefore: ChangeValue
+  parentAfter: ChangeValue
+  parentUnchanged: boolean
+  beforePin: boolean
+}
+export type CandleSummary = {
+  startMs: number
+  endMs: number
+  bar: Bar | null
+  forming: boolean
+  coverage: Coverage
+  volume: VolumeSummary
+  source: 'history' | 'live' | 'mixed' | 'none'
+  stale: boolean
+  change: CandleChange | null
+}
+export type ChartOptions = {
+  timeframeMs: number
+  /** Volume counts received quotes. The browser chart reports live status as
+   * unverified. A published minute supplies display prices when quote coverage
+   * is incomplete. Inspections use only the observed slots. */
+  quoteStream?: boolean
+  onRangeChange?(summary: RangeSummary | null, reason: RangeReason): void
+  onStatus?(status: Status): void
+  onResync?(): void
+  onDestroy?(): void
+  onPinCleared?(reason: 'expired' | 'series'): void
+  onDraw?(metrics: DrawMetrics): void
+}
+export type Chart = {
+  setSeries(series: Series): Input
+  inspect(startMs: number, upper: number, lower: number): Inspection
+  setTimeframe(ms: number): void
+  pin(): void
+  clearPin(): void
+  goLive(): void
+  resize(): void
+  destroy(): void
+}
+export type ChartWithMinutes = Omit<Chart, 'setSeries'> & { setSeries(series: Series): SeriesInput }
+export type ChartWithRange = ChartWithMinutes & {
+  setRange(startMs: number, endMs: number): void
+  getRange(): RangeSummary | null
+  clearRange(): void
+}

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Which came first?</title>
+  <link href="../dist/chart.css" rel="stylesheet">
+  <link href="./demo.css" rel="stylesheet">
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="36" height="36" fill="currentColor" aria-hidden="true">
+          <path d="M6 13v18M18 2v25M30 9v24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2.5"/>
+          <rect x="1.5" y="16" width="9" height="12" rx="2.5"/>
+          <rect x="13.5" y="6" width="9" height="17" rx="2.5"/>
+          <rect x="25.5" y="13" width="9" height="16" rx="2.5"/>
+        </svg>
+        <h1>Which came <strong>first?</strong></h1>
+      </div>
+      <div class="sources" role="group" aria-label="Data source">
+        <button type="button" id="twelve" aria-label="Twelve Data" aria-pressed="false">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none"/>
+            <path d="M6.6 6.4a5 5 0 0 0 0 7.2M13.4 6.4a5 5 0 0 1 0 7.2M4 3.8a8.6 8.6 0 0 0 0 12.4M16 3.8a8.6 8.6 0 0 1 0 12.4"/>
+          </svg>
+          <span>Twelve Data</span><small id="setup-label" hidden>Set up</small>
+        </button>
+        <button type="button" id="replay" aria-pressed="false">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 3.5V8h4.5M2.6 8a7.5 7.5 0 1 1 .3 5.2"/>
+            <path d="M8.4 7.4l4.2 2.6-4.2 2.6z" fill="currentColor" stroke-width="1.1"/>
+          </svg>
+          <span>Synthetic replay</span>
+        </button>
+      </div>
+      <div class="transport" role="group" aria-label="Feed connection">
+        <span id="connection" data-state="loading" role="status">Loading</span>
+        <button id="disconnect" type="button" hidden>Disconnect</button>
+        <button id="reconnect" type="button" hidden>Reconnect</button>
+        <button id="retry" type="button" hidden>Retry</button>
+        <button id="fresh" type="button" hidden>Start fresh</button>
+      </div>
+    </div>
+  </header>
+  <main class="stage frame">
+    <section id="pin-change" role="status" hidden>
+      <span>Switching sources cleared your pin.</span>
+      <button id="dismiss" type="button">Dismiss</button>
+    </section>
+    <section id="setup" aria-labelledby="setup-title" hidden>
+      <div class="setup-heading">
+        <span>Twelve Data · BTC/USD</span>
+        <h2 id="setup-title">Connect your live feed</h2>
+        <p id="setup-message" role="status">Your credentials stay on the local server.</p>
+      </div>
+      <div class="setup-steps">
+        <ol>
+          <li>In the project folder, run <code>npm run setup:key</code> and enter the key in your terminal.</li>
+          <li>Restart the local server with <code>npm run demo</code>.</li>
+        </ol>
+        <button type="button" id="check">Check connection</button>
+      </div>
+    </section>
+    <section class="scenario" id="scenario" aria-label="Replay controls" hidden>
+      <button id="measure-example" type="button" title="Measure 09:53 to 10:43 UTC" disabled>
+        <svg width="17" height="16" viewBox="0 0 18 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <path d="M2 2v12m14-12v12M5 8h8M7 6 5 8l2 2m4-4 2 2-2 2"/>
+        </svg>
+        50m range
+      </button>
+      <div class="jump" role="group" aria-label="Inspect a UTC minute">
+        <div class="minutes">
+          <button id="minute-41" type="button" aria-pressed="false">10:41</button>
+          <button id="minute-42" type="button" aria-pressed="false">10:42</button>
+        </div>
+        <span>UTC</span>
+      </div>
+      <div class="instructions" role="status">
+        <span id="notice"></span><span id="hint"></span>
+      </div>
+      <button id="reset" type="button" aria-label="Reset replay" title="Reset replay" hidden>
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <path d="M2.5 3.2v5h5M2.8 8a7.3 7.3 0 1 1 .45 5.4"/>
+        </svg><span>Reset</span>
+      </button>
+      <button id="revise" type="button">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <path class="edit" d="M2.5 17.5l4.5-1 10-10a2.5 2.5 0 0 0-3.5-3.5l-10 10zM11.8 4.8l3.5 3.5"/>
+          <path class="check" d="M3 10l4.5 4.5L17 5"/>
+        </svg>
+        <span>Revise 10:42:06</span>
+      </button>
+    </section>
+    <section id="market" aria-label="Twelve Data quote stream" hidden>
+      <div class="ticker">
+        <div class="quote">
+          <div class="caption">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="12" fill="#f39923"/>
+              <g transform="rotate(14 12 12)" stroke="white" stroke-width="1.9">
+                <path d="M10.5 4v3m3-3v3m-3 10v3m3-3v3M7.2 7H13c4.8 0 4.5 4.7-.3 4.7h-3M7.2 17h6c5.7 0 5.6-5.3-.5-5.3M9.5 7v10"/>
+              </g>
+            </svg>
+            <strong>BTC/USD</strong><span>Last quote</span>
+          </div>
+          <strong id="quote-price">—</strong>
+          <time id="quote-time" title="Provider timestamp">Awaiting a price</time>
+        </div>
+        <div class="activity">
+          <div class="caption"><span>Arrivals in this tab</span><strong id="quote-count"></strong></div>
+          <canvas id="quote-strip" role="img" aria-label="Waiting for quotes"></canvas>
+          <div class="endpoints" aria-hidden="true"><span>−60s</span><span>Latest arrival</span></div>
+        </div>
+      </div>
+      <div class="market-info">
+        <span class="coverage">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="8"/><path d="M10 9v5m0-8v.1"/>
+          </svg>
+          Unverified coverage
+        </span>
+        <span id="market-notice" role="status"></span>
+      </div>
+    </section>
+    <div id="chart"></div>
+    <footer class="guide" id="guide" hidden>
+      <div class="gestures">
+        <span>Drag to pan</span><span>Scroll or pinch to zoom</span><span>Select a candle or gap to inspect</span>
+      </div>
+      <span id="resolution">Times mark the start of each observed bar in UTC.</span>
+    </footer>
+  </main>
+</body>
+</html>

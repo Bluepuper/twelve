@@ -1,0 +1,171 @@
+# Chart engine and feed contract
+
+The [range and inspector checks](../evidence/features/README.md), [replay report](../evidence/README.md) and [history checks](../evidence/history/README.md) record the observed behavior and performance of the local builds.
+
+## Boundaries
+
+The portable TypeScript core separates data, scales, state and analysis. Data validates, reconciles and aggregates slots. Scales map time and price to logical pixels and back. Chart state tracks the series, viewport, independent selections and input handles. [Measurements](../src/core/measure.ts) read the reconciled minute buckets. [Change tracking](../src/core/changes.ts) compares overlapping evidence across accepted commits. Inspections compute level crossings and compare pinned evidence. Pass in time, dimensions and coordinates. A Flutter port can translate these functions to Dart, reuse the event examples and draw with `CustomPainter`.
+
+The browser layer owns Canvas 2D, text measurement, gestures, resize observation and scheduling. Ship a native ES module with TypeScript declarations. Read browser globals only at initialization. The host owns provider translation, history, WebSocket and retries.
+
+## Consumer contract
+
+```ts
+import type { RangeReason, RangeSummary } from 'which-came-first'
+
+type Bar = { open: number, high: number, low: number, close: number, volume: number }
+type Slot = { startMs: number } & (Bar | { empty: true } | { missing: true })
+type Cursor = { symbol: string, epoch: string, seq: number, closedBeforeMs: number }
+type Snapshot = Cursor & { fromMs: number, slots: readonly Slot[] }
+type Mutation = Cursor & { slot: Slot }
+type MinuteBar = { startMs: number } & Omit<Bar, 'volume'>
+type MinuteHistory = { symbol: string, bars: readonly MinuteBar[], stale: boolean }
+type Input = {
+  setHistory(snapshot: Snapshot): boolean
+  setMinutes?(history: MinuteHistory): boolean
+  push(event: Mutation): void
+  disconnected(): void
+}
+type Status = {
+  state: 'loading' | 'live' | 'stale' | 'unverified'
+  newGap?: readonly [number, number]
+}
+type Hit = { observedMs: number, firstProven: boolean } | 'no-hit' | 'unknown'
+type Inspection = { upper: Hit, lower: Hit, provisionalOpen: boolean } & (
+  { first: 'upper' | 'lower' | 'neither' } |
+  { first: 'unknown', reason: 'same-slot' | 'missing-coverage' }
+)
+declare function init(host: HTMLElement, options: {
+  timeframeMs: number
+  onRangeChange?(summary: RangeSummary | null, reason: RangeReason): void
+  onStatus?(status: Status): void
+  onResync?(): void
+  onDestroy?(): void
+  quoteStream?: boolean
+}): {
+  setSeries(series: { symbol: string, baseMs: number, tickSize: number }): SeriesInput
+  setRange(startMs: number, endMs: number): void
+  getRange(): RangeSummary | null
+  clearRange(): void
+  inspect(startMs: number, upper: number, lower: number): Inspection
+  setTimeframe(ms: number): void
+  pin(): void
+  clearPin(): void
+  goLive(): void
+  resize(): void
+  destroy(): void
+}
+type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>>
+```
+
+The vanilla demo supplies `openFeed`. It waits for the requested delay, delivers a snapshot asynchronously before live events and returns an idempotent disposer immediately.
+
+```js
+import { init } from './chart.js'
+import { openFeed } from './reference-feed.js'
+
+const series = { symbol: 'DEMO', baseMs: 1000, tickSize: 0.01 }
+let dispose = () => {}
+let retries = 0
+const chart = init(document.querySelector('#chart'), {
+  timeframeMs: 60_000,
+  onStatus: status => console.log(status.state),
+  onResync: recover,
+  onDestroy: () => dispose()
+})
+
+function connect(delayMs) {
+  const input = chart.setSeries(series)
+  dispose = openFeed(series, {
+    delayMs,
+    snapshot: s => { if (input.setHistory(s)) retries = 0 },
+    event: e => input.push(e),
+    disconnected: () => input.disconnected()
+  })
+}
+function recover() {
+  dispose()
+  if (retries < 5) connect(500 * 2 ** retries++ + Math.random() * 250)
+}
+connect(0)
+
+function showFiveMinutes() { chart.setTimeframe(300_000) }
+function onLayout() { chart.resize() }
+function unmount() { chart.destroy() }
+```
+
+Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and both selections. Changing any of them clears data, draft, measurement, candle selection and change records. Invalidated handles ignore callbacks and return false from both history methods. The original `Chart` and `Input` types still accept existing wrappers. The concrete chart from `init` exposes `ChartWithRange`, which extends `ChartWithMinutes`, and returns a `SeriesInput` with `setMinutes` available directly.
+
+## Closed minute context
+
+For a series whose base divides one minute, a host can send a complete set of closed UTC minutes with `input.setMinutes({ symbol, bars, stale })` on either side of the live snapshot. Each price must align with the series tick. Supply one bar per available opening time and omit gaps. The host determines which minutes have closed. The core validates and copies up to 1,440 unique minutes spanning at most one day. A malformed set or a regressing minute end returns false atomically. A successful refresh replaces only the minute context.
+
+The chart can draw, pan and zoom as soon as either source supplies data. The displayed time range includes both. `onDraw.frontierMs` and `onStatus` describe only the live evidence stream. Before that stream synchronizes, a chart can display prices with a null live frontier. The `minutes` and `history-error` messages on `/twelve` never reset retries or satisfy a heartbeat.
+
+The core keeps minute bars separate from the rolling, time-indexed observation array. The array grows with accepted slots up to one day of coverage and distinguishes missing slots from verified empty slots. The core builds 1m, 5m and 15m candles in UTC order, choosing one price source per minute regardless of arrival order.
+
+- A complete live minute takes precedence, including corrections. A fully verified empty minute stays empty.
+- With `quoteStream: true`, a published closed minute supplies all four prices when the live stream covers only part of that minute. This also applies when the live frontier is still inside the published minute. Without a matching published candle, the chart shows the available observations.
+- By default, any live prices take precedence. A matching historical bar can supply prices when live prices are missing.
+
+The last-price marker uses the same source as the latest displayed minute. A live update invalidates only affected aggregates, including retention edges and new gaps. Historical trade volume is discarded. Published prices never fill missing observation slots or advance the live frontier.
+
+Historical and mixed candles support ordinary inspection, including UTC bounds, available prices, source, freshness and coverage. They cannot start a new level inspection or pin. A live pin saved before an overlap keeps its original time bounds, and both versions of its inspection use only observation slots. Only an advancing live frontier can close live candles or expire the pin through retention.
+
+With a saved quote pin, the displayed candle and its underlying observations can change independently. A published minute can supply the range prices while the pin still reports an earlier set of received quotes. The inspector labels the pinned values and distinguishes the latest accepted change to those observations from a history refresh. A correction in the observations alone cannot alter the published OHLC or add quote counts to the range.
+
+## Recovery and coverage
+
+Use integer UTC milliseconds and half-open intervals. The replay feed sends roughly one mutation per second per symbol, including corrections. The snapshot and mutations share whole, closed one-second bars. Validate symbol, aligned times, finite prices, nonnegative volume and `low ≤ min(open, close) ≤ max(open, close) ≤ high`. Use integer price ticks internally. Support coarser bases dividing the timeframe exactly and display the evidence resolution.
+
+1. The first snapshot establishes the earliest history time `A = fromMs`. A shorter demo can use a fixed series start. For exclusive provider frontier `F = closedBeforeMs`, retain `[max(A, F − 86_400_000), F)`. The reference server accounts for that entire window through sequence `seq` on every connection, including every revision's latest effect. The chart input requires dense coverage with one explicit bar, verified empty or missing record per base slot. Reject duplicates, omissions, oversized windows and short reconnect snapshots. Validate before atomic replacement. A rejected snapshot cannot move the frontier, drop history or expire a pin.
+2. Only a fresh connection's snapshot may establish a new sequence epoch. Reset sequence comparison across epochs while preserving the same coverage requirement and nondecreasing frontier. Within an epoch reject regressing snapshot cursors. For the same sequence, require identical overlapping contents after tick normalization. The frontier can advance over a matching overlap. Identical contents produce no revision. Accept one snapshot per handle, commit state, then publish live status. For separate HTTP history and streaming, subscribe first, buffer and replay the contiguous suffix above the snapshot cursor. Restart on overflow. Providers without a consistent cursor require overlapping refresh and an unverified status.
+3. Within the accepted epoch, ignore duplicate or older sequences before checking the frontier. Apply exactly the next sequence, replacing the whole closed slot. Advance the cursor even for corrections older than retention. Mark skipped closed slots missing. Verified empty means no trades. Slots beyond the frontier remain pending. Report new gap ranges once for host repair. Never infer coverage from wall time.
+4. On disconnect, bad snapshot, malformed mutation, sequence jump, epoch mismatch or regressing frontier, invalidate the handle, freeze accepted data, emit stale status and invoke `onResync` once if still current. The host also signals disconnect on heartbeat timeout or an advertised sequence ahead of local state. After five failed retries stay stale until manual retry resets the counter.
+
+The private `/twelve` relay uses the `sparse-v1` snapshot encoding when more than 60 seconds are missing and missing seconds cover at least half the window. It sends `fromMs` and `closedBeforeMs` for the range, `symbol`, `epoch` and `seq` for the cursor, `missingCount` for the number of omitted seconds and `observed` for the observed bars. `openQuotes` validates the compact payload and reconstructs the dense `slots` array with an explicit missing record for each omitted second. The chart then validates that snapshot before accepting it. Consumers of the relay should use `openQuotes` or decode both wire formats. Short or dense `/twelve` snapshots and all Synthetic replay snapshots continue to send explicit `slots`.
+
+## Pinned UTC range
+
+`chart.setRange(a, b)` sorts two distinct, minute-aligned UTC boundaries. The interval must overlap the displayed history, span at most one day and use a series whose base divides a minute. Invalid requests throw `RangeError` and preserve the selection. `[startMs, endMs)` includes the minute at the start and excludes the one opening at the end. A first gesture boundary is a separate draft. Escape cancels it. The same state path commits the second boundary and API requests.
+
+The measurement is independent of the candle selection, displayed timeframe, following state and visible window. A 15m candle can be partly shaded. Pan, zoom and resize have no effect on the numbers. Only an explicit locate action navigates to a statistic. Active measurements refresh after relevant accepted data or retention changes. Retention keeps the original bounds, identifies lost coverage and clears a fully expired interval with a notice. A source switch tears down the old chart.
+
+`getRange()` returns a detached copy or `null`. The optional `onRangeChange(summary, reason)` receives a separate copy for `set` and changed results (`update`), or `null` for `clear`, `series` or `expired`. A correction can change the inspector without changing a range result. See [the strict consumer](../tests/core/consumer.ts) and [public types](../src/core/types.ts).
+
+| Field | Interpretation |
+| --- | --- |
+| `coverage` and `gaps` | Expected and priced minute counts, split by history and live price source. Partial closed minutes with prices count once. Missing, verified empty, partial, forming and expired runs retain their UTC boundaries. A forming price can appear in the ordinary inspector while the range waits for it to close. |
+| `open`, `close`, `returnRatio` | Use exactly the first minute’s open and last included minute’s close. Return is `close / open - 1`, a fraction. A missing or provisional endpoint, a forming endpoint or zero opening price suppresses return. Historical OHLC supplies its own endpoints. Missing slots before the first observation or after the last make the corresponding finer endpoint provisional. Interior gaps alone leave return available. |
+| `high`, `low` | Observed extrema with the earliest matching UTC minute start or finer source slot. No assumed time within a history minute. |
+| `volume` and `stale` | A known total or observed subtotal, contributing minutes, partial flag and unit (`volume` or `quotes`). Verified empty minutes contribute zero. History OHLC and missing minutes contribute no known amount. A fully unknown value is `null`. Stale minute history is labeled independently of live transport status. |
+| `drawdown` | The most negative `trough / peak - 1` among known 1m closes with a positive preceding peak. Close timestamps are **exclusive minute ends**. Equal losses use the earliest peak, then earliest trough. Fewer than two usable closes or no positive preceding denominator gives `null`. A flat or rising series gives zero with no peak, trough or recovery interval. |
+| `drawdown.recovery` | The first subsequent known close at or above the selected peak gives `recovered`. Its time minus the peak time is **Peak to recovery**. A missing or provisional close after the trough before recovery gives `unknown`, even if a later close qualifies. Verified empty minutes add elapsed time without uncertainty. `none` means no recovery in range. Zero drawdown uses `not-needed`. |
+
+For example, minute closes of 100, 120, 90, 115 and 120 lose 25% from the second close to the third. Correcting 90 to 96 reduces this to 20%. In both cases the fifth close recovers, three minutes after the peak and two after the trough. A close-based metric cannot measure an excursion entirely within a minute.
+
+## Aggregation and inspections
+
+Keep one symbol per chart. For duration `D` of 1m, 5m or 15m, group starts by `floor(t / D) × D`. Scan each group for first open, maximum high, minimum low, last close and summed volume. Recompute affected groups on replacement or expiry so an old high can decrease. Distinguish forming, closed incomplete and closed complete groups. Flag truncated boundaries and leave intervals without prices blank.
+
+**Ordinary inspection.** A hover, tap or keyboard selection reads its UTC interval, OHLC and supported volume, closed or forming state, coverage and latest accepted change. A closed interval can have incomplete coverage. Explicit missing evidence has no known price. A verified empty interval has no trades. Hover reads at most the displayed candle’s cached minute buckets.
+
+**Latest change.** Each affected retained 1m, 5m and 15m candle keeps its most recently accepted difference, including unpinned candles. The record contains before and after values, the affected minute or finer slot, and the parent comparison. A new slot is an arrival. A missing observation filled later is a backfill. A change to overlapping observations can be received via stream or first seen during recovery. Multiple simultaneous differences use a count and the earliest affected UTC slot as a representative. This says nothing about their arrival order. Historical price changes are history refreshes. Live evidence taking precedence over history is a source change. Stale-only refreshes, duplicate deliveries, rejected snapshots and invalid handles add no revision. Initial data establishes a baseline.
+
+**Which came first?** Selecting a closed candle and setting two prices invokes `chart.inspect(startMs, upper, lower)`, returning a copied `Inspection`. Require tick-aligned `lower < open < upper` when selecting the interval. Flag an observed open preceded by missing slots as provisional. A gap remains inspectable even when there is no price for a level comparison.
+
+Record the first observed slot with `high ≥ upper` and the first with `low ≤ lower`. A gap before either observation makes that hit's first time unproven. A gap before the earliest hit makes order unknown. Otherwise two hits in one indivisible slot have unknown order. A later gap preserves a proved first hit. With no observation, report no hit only under complete coverage. If both levels have no observations, return `neither` with complete coverage and `unknown` otherwise. Verified empty slots cannot hit a level.
+
+**As seen.** The built-in Pin control calls `chart.pin()` to copy one interval's UTC bounds, slots, coverage, levels and cursor. Draw As seen and Now on shared axes in the inspector. Highlight changed slots and recompute outcomes after corrections or recovery even when parent OHLCV matches. A corrected open never moves the levels. User edits evaluate both versions at identical new levels with original bounds and evidence intact. Keep the main viewport steady and the pin across timeframe changes. Clear on `chart.clearPin()`, series change or genuine expiry of any pinned slot. Label a latest change that predates the pin separately. A second change replaces the latest record while the independent pinned baseline stays intact. Keep no replay log.
+
+For the 10:42 UTC minute, open at 100 and set levels at 101 and 99. First reach 101.40 at +12s and 98.60 at +36s, then close at 100.30. Pin the candle. Correct only the +06s low from 99.80 to 98.90. The minute's OHLCV stays identical. As seen shows upper first at +12s. Now shows lower first at +06s.
+
+## View, responsiveness and teardown
+
+For UTC start `L`, span `S` and plot width `W`, use `x = (t − L) × W / S` and center candles at interval midpoints. Drag subtracts `dx × S / W` from `L`. For wheel or pinch, invert the old pointer or midpoint to time `a`, clamp span, then set `L' = a − newX × S' / W`. Clamp to history with room for the forming candle. Preserve center and span across timeframe changes where possible. Navigation pauses follow. `chart.goLive()` restores it. Corrections never scroll the chart.
+
+Reserve stable axis gutters. Pad visible extrema, guarantee a nonzero range and use `y = height × (max − price) / (max − min)`. Expand immediately for new extrema and defer shrinking during gestures. Space measured UTC labels and tick-aligned 1/2/5 price steps. Hover and tap invert the same scales. Capture pointers through drag and pinch, releasing on cancellation.
+
+Apply every mutation in order, coalesce pointer motion and schedule at most one animation frame. Index by slot, cache aggregates and visit visible buckets plus one neighbor per side when drawing. Avoid history scans during hover. Resize the backing store for device pixel ratio, retaining logical coordinates. Suspend painting and hit testing at zero size and redraw on resize.
+
+Keep raw series out of globals, markup, logs and callback results. Browser data remains inspectable. Keep provider secrets on the server. Idempotent `destroy()` first invalidates handles and cancels pending notifications, then invokes `onDestroy` once. The registered host disposer detaches handlers before closing sockets and cancels requests, heartbeats and retry timers. In a final cleanup step release capture, detach library subscriptions, listeners and observers, cancel frames, clear data and remove owned nodes.

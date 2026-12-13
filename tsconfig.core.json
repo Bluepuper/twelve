@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "lib": ["ES2022"], "noEmit": true, "noUncheckedIndexedAccess": true },
+  "include": ["src/core/**/*.ts"]
+}

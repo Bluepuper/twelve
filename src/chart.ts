@@ -1,0 +1,294 @@
+import { ChartState } from './core/index.js'
+import type { ChartWithRange, ChartOptions, Series, Status } from './core/index.js'
+import { button, clock, duration, el, precision, pressed, price, setText } from './browser/format.js'
+import { Plot, type Reading } from './browser/plot.js'
+import { Gestures } from './browser/gestures.js'
+import { Inspector } from './browser/inspector.js'
+import { RangePanel } from './browser/range.js'
+
+export type { Bar, CandleChange, CandleSummary, ChangeValue, Chart, ChartOptions, ChartWithMinutes,
+  ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, Hit, Input, Inspection, MinuteBar, MinuteHistory,
+  Mutation, PricePoint, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
+  VolumeSummary } from './core/index.js'
+
+/** Mount one autonomous chart. The host owns transport and includes chart.css once. */
+export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
+  const win = host.ownerDocument.defaultView!
+  const controller = new win.AbortController()
+  const { signal } = controller
+  let frame: number | null = null
+  let destroyed = false
+  function request(): void {
+    if (!destroyed && frame === null) frame = win.requestAnimationFrame(draw)
+  }
+  const quotes = options.quoteStream === true
+  const statusFor = (state: Status['state']) => quotes && state === 'live' ? 'unverified' : state
+  const state = new ChartState({
+    ...options,
+    onStatus(status) { options.onStatus?.({ ...status, state: statusFor(status.state) }) },
+    onPinCleared(reason) {
+      selectionLost('Pin', reason)
+      options.onPinCleared?.(reason)
+    },
+    onRangeChange(summary, reason) {
+      root.dataset.range = String(!!summary)
+      if (reason === 'series' || reason === 'expired') selectionLost('Range', reason)
+      options.onRangeChange?.(summary, reason)
+    },
+  }, request)
+  const root = el(host, 'div', 'wc-chart')
+  if (quotes) root.classList.add('wc-quotes')
+  root.setAttribute('role', 'region')
+  root.setAttribute('aria-label', 'Price chart and evidence')
+  const stage = el(root, 'div', 'wc-stage')
+  const primary = el(stage, 'div', 'wc-primary')
+  const toolbar = el(primary, 'div', 'wc-toolbar')
+  const symbol = el(toolbar, 'strong', 'wc-symbol')
+  const frames = el(toolbar, 'div', 'wc-segment')
+  frames.setAttribute('role', 'group')
+  frames.setAttribute('aria-label', 'Timeframe')
+  const periods = [60_000, 300_000, 900_000].map(ms => {
+    const b = button(frames, 'timeframe', duration(ms))
+    b.dataset.timeframe = String(ms)
+    b.addEventListener('click', () => setTimeframe(ms), { signal })
+    return { b, ms }
+  })
+  const reading = el(toolbar, 'div', 'wc-reading')
+  const time = el(reading, 'span', 'wc-time')
+  const names = ['Open', 'High', 'Low', 'Close', quotes ? 'Quotes' : 'Volume']
+  const values = ['O', 'H', 'L', 'C', quotes ? 'Quotes' : 'V'].map((key, i) => {
+    const item = el(reading, 'span')
+    const abbrev = el(item, 'span', '', key)
+    abbrev.setAttribute('aria-label', names[i])
+    return el(item, 'b')
+  })
+  const quality = el(reading, 'span', 'wc-quality')
+  const pointerPrice = el(reading, 'span', 'wc-price wc-sr')
+  const main = el(primary, 'canvas', 'wc-main')
+  main.tabIndex = 0
+  main.setAttribute('role', 'application')
+  main.setAttribute('aria-label', 'Candlestick chart. Use arrows to explore, Enter to inspect, plus or minus to zoom, Page Up or Down to pan and End to go live.')
+  const keyboardReading = el(primary, 'div', 'wc-sr')
+  keyboardReading.setAttribute('role', 'status')
+  keyboardReading.setAttribute('aria-atomic', 'true')
+  const notice = el(root, 'div', 'wc-pin-notice wc-range-notice')
+  notice.setAttribute('role', 'status')
+  function announce(value: string): void { setText(notice, value) }
+  function selectionLost(item: string, reason: 'series' | 'expired'): void {
+    const why = reason === 'expired' ? 'history expired.' : 'the series changed.'
+    const both = notice.textContent?.endsWith(why) && !notice.textContent.startsWith(item)
+    announce((both ? 'Pin and range' : item) + ' removed because ' + why)
+  }
+
+  const plot = new Plot(main, quotes)
+  const inspector = new Inspector(root, state, signal, request, quotes)
+  const gestures = new Gestures(plot, state, signal, request, select, announce)
+  const ranges = new RangePanel(stage, toolbar, state, gestures, signal, clearRange, announce)
+  const live = button(toolbar, 'go-live', 'Go live')
+  live.addEventListener('click', goLive, { signal })
+  // The canvas observes its actual size. Host height also changes when
+  // evidence appears below it, which should not trigger a second paint.
+  let hostVisible = true
+  const observer = new win.ResizeObserver(entries => {
+    for (const entry of entries) {
+      if (entry.target === main) request()
+      else {
+        const visible = entry.contentRect.width > 0 && entry.contentRect.height > 0
+        if (visible !== hostVisible) request()
+        hostVisible = visible
+      }
+    }
+  })
+  observer.observe(host)
+  observer.observe(main)
+  win.addEventListener('resize', request, { signal })
+  let ratio: MediaQueryList | undefined
+  function watchRatio(): void {
+    ratio?.removeEventListener('change', watchRatio)
+    ratio = win.matchMedia('(resolution: ' + win.devicePixelRatio + 'dppx)')
+    ratio.addEventListener('change', watchRatio, { once: true, signal })
+    request()
+  }
+  watchRatio()
+
+  function setTimeframe(ms: number): void {
+    if (destroyed || ms === state.timeframeMs) return
+    state.setTimeframe(ms)
+    gestures.reset()
+    announce('')
+  }
+
+  function goLive(): void {
+    gestures.reset()
+    ranges.resetLocation()
+    state.goLive()
+  }
+
+  function clearRange(): void {
+    if (destroyed) return
+    gestures.setRangeMode(false)
+    state.clearRange()
+    announce('')
+  }
+
+  function setSeries(series: Series) {
+    const previous = state.series
+    const different = previous?.symbol !== series.symbol || previous.baseMs !== series.baseMs || previous.tickSize !== series.tickSize
+    const input = state.setSeries(series)
+    if (different && !destroyed) {
+      gestures.setRangeMode(false)
+      gestures.reset()
+      plot.reset()
+      const width = host.getBoundingClientRect().width
+      state.fit(width === 0 ? 48 : Math.max(12, Math.min(60, Math.round((width - 65) / 20))))
+    }
+    return input
+  }
+
+  function select(start: number): void {
+    ranges.resetLocation()
+    const current = state.detail
+    if (current?.seen) {
+      announce(start >= current.startMs && start < current.endMs ? '' : 'Release the pin to inspect another candle.')
+      return
+    }
+    const b = state.bucket(start)
+    if (!b?.bar || b.history || b.state === 'forming') {
+      if (b) state.selectCandle(start)
+      else state.clearSelection()
+      announce(!b?.bar ? 'There are no observed prices here.' : '')
+      return
+    }
+    const { tickSize: tick } = state.series!
+    const { open } = b.bar
+    // Fit the initial levels to the observed range on a quote feed. A fixed
+    // percentage can hide all of the variation within a short interval.
+    const spread = quotes ? (b.bar.high - b.bar.low) / 3 : Math.abs(open) * .01
+    const offset = Math.max(1, Math.round(spread / tick)) * tick
+    const rounded = (v: number) => Number(v.toFixed(Math.min(precision(tick), 100)))
+    const retain = current && current.lower < open && open < current.upper
+    try {
+      state.inspect(start, retain ? current.upper : rounded(open + offset), retain ? current.lower : rounded(open - offset))
+      announce('')
+    } catch (err) {
+      if (!(err instanceof RangeError)) throw err
+      announce(err.message)
+    }
+  }
+
+  function updateReading(info: Reading | undefined, tick: number): void {
+    // Reserve the readout's rows while loading and when panned into a gap.
+    // The canvas stays at the same position when the first prices arrive.
+    reading.classList.toggle('wc-no-reading', !info)
+    if (!info) {
+      setText(keyboardReading, '')
+      return
+    }
+    setText(time, clock(info.timeMs) + ' UTC')
+    setText(quality, info.status)
+    const context = info.history ? [info.coverage, 'No second-level evidence'].filter(Boolean).join(' · ') : ''
+    if (quality.title !== context) quality.title = context
+    setText(pointerPrice, info.pointerPrice ? 'Pointer ' + info.pointerPrice : '')
+    const b = info.bar
+    const numbers = b ? [b.open, b.high, b.low, b.close, b.volume] : []
+    for (let i = 0; i < values.length; i++) {
+      const label = !b || (i === 4 && info.history) ? '–' : i === 4 ? String(numbers[i]) : price(numbers[i], tick)
+      setText(values[i], label)
+    }
+    // Announce deliberate keyboard steps without narrating every pointer or stream update.
+    const keyboard = gestures.mark && 'timeMs' in gestures.mark
+    setText(keyboardReading, keyboard ? [time.textContent, info.status, context,
+      ...values.map((node, i) => names[i] + ' ' + node.textContent),
+    ].filter(Boolean).join(', ') : '')
+  }
+
+  function draw(): void {
+    frame = null
+    if (destroyed) return
+    const startTime = win.performance.now()
+    const bounds = host.getBoundingClientRect()
+    if (bounds.width <= 0 || bounds.height <= 0) {
+      plot.reset()
+      gestures.reset()
+      return
+    }
+    const series = state.series
+    const tf = state.timeframeMs
+    const detail = state.detail
+    const dpr = win.devicePixelRatio || 1
+    // The selected locator belongs to the current summary. Refresh it before
+    // painting so corrected or removed points never lag by a frame.
+    ranges.render()
+    const rangeMode = gestures.rangeMode
+    const previewMs = gestures.previewMs
+    const guide = previewMs !== null ? { timeMs: previewMs } : ranges.location
+    const visible = plot.draw(state, dpr, rangeMode ? null : gestures.mark, gestures.active, guide)
+    if (!visible) return
+    const following = state.viewport.following
+    const liveState = statusFor(state.status.state)
+    setText(symbol, series?.symbol ?? '—')
+    if (rangeMode) {
+      const step = state.rangeDraftMs === null ? 'First boundary' : 'Second boundary'
+      setText(keyboardReading, step + (previewMs === null ? '' : ', ' + clock(previewMs) + ' UTC') +
+        '. Arrows step one minute. Enter selects. Escape cancels.')
+    } else updateReading(visible.info, series?.tickSize ?? .01)
+    for (const { b, ms } of periods) {
+      pressed(b, ms === tf)
+      const disabled = !!series && ms % series.baseMs !== 0
+      if (disabled !== b.disabled) b.disabled = disabled
+    }
+    pressed(live, following)
+    for (const [key, value] of Object.entries({
+      timeframeMs: String(tf), following: String(following), pinned: String(!!detail?.seen),
+      minute: state.candle ? clock(state.candle.startMs) : '', status: liveState,
+      range: String(!!state.range), rangeMode: String(rangeMode),
+      rangeStartMs: String(state.range?.startMs ?? ''), rangeEndMs: String(state.range?.endMs ?? ''),
+    })) {
+      if (root.dataset[key] !== value) root.dataset[key] = value
+    }
+    const hovered = !rangeMode && gestures.mark && visible.info ? visible.info.timeMs : undefined
+    inspector.render(dpr, hovered, visible.info?.history)
+    options.onDraw?.({
+      ...visible.metrics, timeframeMs: tf, frontierMs: state.frontierMs, dpr, startTime, endTime: win.performance.now(),
+    })
+  }
+
+  return {
+    setSeries,
+    inspect(startMs, upper, lower) {
+      const result = state.inspect(startMs, upper, lower)
+      announce('')
+      gestures.clearMark()
+      return result
+    },
+    setTimeframe,
+    setRange(startMs, endMs) {
+      state.setRange(startMs, endMs)
+      if (gestures.rangeMode) gestures.setRangeMode(false)
+      announce('')
+    },
+    getRange: () => state.getRange(),
+    clearRange,
+    pin: () => state.pin(),
+    clearPin() {
+      state.clearPin()
+      announce('')
+    },
+    goLive,
+    resize: request,
+    destroy() {
+      if (destroyed) return
+      destroyed = true
+      if (frame !== null) win.cancelAnimationFrame(frame)
+      try { state.destroy() }
+      finally {
+        controller.abort()
+        observer.disconnect()
+        gestures.reset()
+        inspector.dispose()
+        main.width = main.height = 0
+        root.remove()
+      }
+    },
+  }
+}

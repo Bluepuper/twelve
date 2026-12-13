@@ -1,0 +1,209 @@
+import type { ChartState, PricePoint, RangeGap, RangeSummary } from '../core/index.js'
+import { button, clock, coverageNotes, duration, el, interval, pressed, price, setText, volumeText } from './format.js'
+import type { Gestures } from './gestures.js'
+
+const percent = (ratio: number | null) => ratio === null ? 'Unavailable' :
+  (ratio < 0 ? '−' : ratio > 0 ? '+' : '') + (100 * Math.abs(ratio)).toFixed(2) + '%'
+const gapName = {
+  missing: 'Missing', partial: 'Partial', expired: 'Expired', forming: 'Forming', empty: 'Verified empty',
+}
+type Location = { timeMs: number, price?: number }
+
+/** Keep the panel mounted. A stream update can change a value while the user
+ * has a navigation button focused or is choosing a replacement interval. */
+export class RangePanel {
+  private readonly mode: HTMLButtonElement
+  private readonly preview: HTMLElement
+  private readonly guide: HTMLElement
+  private readonly summary: HTMLElement
+  private readonly time: HTMLElement
+  private readonly result: HTMLElement
+  private readonly decline: HTMLElement
+  private readonly drawdownLabel: HTMLElement
+  private readonly endpoints: HTMLElement
+  private readonly peak: HTMLButtonElement
+  private readonly trough: HTMLButtonElement
+  private readonly recovery: HTMLButtonElement
+  private readonly coverage: HTMLElement
+  private readonly notes: HTMLElement
+  private readonly more: HTMLButtonElement
+  private readonly details: HTMLElement
+  private readonly high: HTMLButtonElement
+  private readonly low: HTMLButtonElement
+  private readonly volume: HTMLElement
+  private readonly sources: HTMLElement
+  private readonly gaps: HTMLElement
+  private current: RangeSummary | null = null
+  private readonly locations = new Map<HTMLButtonElement, Location>()
+  private selected?: HTMLButtonElement
+
+  constructor(stage: HTMLElement, toolbar: HTMLElement, private state: ChartState, private gestures: Gestures,
+    signal: AbortSignal, clear: () => void, private announce: (message: string) => void) {
+    const mode = this.mode = button(toolbar, 'range', 'Range')
+    mode.title = 'Choose two UTC boundaries on the chart'
+    mode.addEventListener('click', () => {
+      this.resetLocation()
+      this.announce('')
+      gestures.setRangeMode(!gestures.rangeMode)
+    }, { signal })
+    this.preview = el(toolbar, 'div', 'wc-range-preview')
+    this.preview.hidden = true
+    const rail = el(stage, 'aside', 'wc-range-panel')
+    rail.setAttribute('aria-label', 'Range measurement')
+    const guide = this.guide = el(rail, 'div', 'wc-range-guide')
+    el(guide, 'strong', '', 'Measure a move')
+    el(guide, 'p', '', 'Choose Range and mark two times on the chart. Your window stays fixed as you switch timeframes.')
+    const keys = el(guide, 'div', 'wc-range-keys')
+    for (const [key, label] of [['← →', 'Step one minute'], ['Enter', 'Set boundary'], ['Esc', 'Cancel selection']]) {
+      el(keys, 'kbd', '', key)
+      el(keys, 'span', '', label)
+    }
+    const summary = this.summary = el(rail, 'div', 'wc-range-summary')
+    summary.hidden = true
+    const head = el(summary, 'div', 'wc-range-head')
+    this.time = el(head, 'strong', 'wc-range-time')
+    button(head, 'clear-range', 'Clear range').addEventListener('click', clear, { signal })
+    const metrics = el(summary, 'div', 'wc-range-metrics')
+    const change = el(metrics, 'div')
+    el(change, 'span', '', 'Return')
+    this.result = el(change, 'strong', 'wc-return')
+    const loss = el(metrics, 'div')
+    this.drawdownLabel = el(loss, 'span')
+    this.decline = el(loss, 'strong', 'wc-drawdown')
+    this.endpoints = el(summary, 'div', 'wc-endpoints')
+    const points = el(summary, 'div', 'wc-range-points')
+    this.peak = button(points, 'locate-peak', '')
+    this.trough = button(points, 'locate-trough', '')
+    this.recovery = button(summary, 'locate-recovery', '')
+    this.coverage = el(summary, 'div', 'wc-range-coverage')
+    this.notes = el(summary, 'div', 'wc-range-notes')
+    this.more = button(summary, 'range-details', 'More details')
+    this.details = el(summary, 'div', 'wc-range-details')
+    this.expand(false)
+    this.more.addEventListener('click', () => this.expand(this.details.hidden), { signal })
+    const extremes = el(this.details, 'div', 'wc-range-points')
+    this.high = button(extremes, 'locate-high', '')
+    this.low = button(extremes, 'locate-low', '')
+    this.volume = el(this.details, 'div', 'wc-range-volume')
+    this.sources = el(this.details, 'div')
+    this.gaps = el(this.details, 'div', 'wc-range-gaps')
+    summary.addEventListener('click', event => {
+      const target = (event.target as HTMLElement).closest('button')
+      const point = target && this.locations.get(target)
+      if (!target || !point) return
+      this.resetLocation()
+      this.selected = target
+      pressed(target, true)
+      gestures.locate(point.timeMs, [this.peak, this.trough, this.recovery].includes(target))
+      this.announce('')
+    }, { signal })
+  }
+
+  get location(): Location | undefined {
+    return this.selected && this.locations.get(this.selected)
+  }
+
+  resetLocation(): void {
+    if (this.selected) pressed(this.selected, false)
+    this.selected = undefined
+  }
+
+  private expand(open: boolean): void {
+    this.details.hidden = !open
+    this.more.setAttribute('aria-expanded', String(open))
+    setText(this.more, open ? 'Fewer details' : 'More details')
+  }
+
+  private point(control: HTMLButtonElement, name: string, point: PricePoint | null, fine = false): void {
+    control.hidden = !point
+    if (!point) return
+    this.locations.set(control, point)
+    const time = clock(point.timeMs, fine && point.timeMs % 60_000 !== 0, point.timeMs % 1000 !== 0)
+    const value = price(point.price, this.state.series!.tickSize)
+    if (!control.firstChild) {
+      el(control, 'span')
+      el(control, 'strong')
+    }
+    setText(control.firstElementChild as HTMLElement, name + ' ' + time)
+    setText(control.lastElementChild as HTMLElement, value)
+    control.title = 'Locate ' + name.toLowerCase() + ' at ' + time + ' UTC'
+    pressed(control, this.selected === control)
+  }
+
+  private showGaps(gaps: RangeGap[]): void {
+    const previous = new Map(Array.from(this.gaps.querySelectorAll('button'), node => [node.dataset.key, node]))
+    let cursor = this.gaps.firstElementChild
+    for (const gap of gaps) {
+      const key = gap.kind + gap.startMs
+      const target = previous.get(key) ?? button(this.gaps, 'locate-gap', '')
+      target.dataset.key = key
+      if (target !== cursor) this.gaps.insertBefore(target, cursor)
+      cursor = target.nextElementSibling
+      previous.delete(key)
+      setText(target, gapName[gap.kind] + ' · ' + interval(gap.startMs, gap.endMs))
+      target.disabled = gap.kind === 'expired'
+      if (!target.disabled) this.locations.set(target, { timeMs: gap.startMs })
+      pressed(target, this.selected === target)
+    }
+    for (const target of previous.values()) target.remove()
+  }
+
+  private update(summary: RangeSummary): void {
+    const { startMs, endMs, coverage, drawdown, open, close, returnRatio } = summary
+    const tick = this.state.series!.tickSize
+    const value = (n: number | null) => n === null ? '–' : price(n, tick)
+    setText(this.time, interval(startMs, endMs))
+    this.time.title = new Date(startMs).toISOString() + ' to ' + new Date(endMs).toISOString() + ' (exclusive)'
+    setText(this.result, percent(returnRatio))
+    setText(this.drawdownLabel, drawdown?.observed ? 'Observed drawdown' : 'Drawdown')
+    setText(this.decline, percent(drawdown?.ratio ?? null))
+    setText(this.endpoints, value(open) + ' → ' + value(close) + ' · ' + duration(endMs - startMs))
+    this.point(this.peak, 'Peak', drawdown?.peak ?? null)
+    this.point(this.trough, 'Trough', drawdown?.trough ?? null)
+    const recovered = drawdown?.recovery === 'recovered' && drawdown.recoveryMs !== null
+    this.recovery.hidden = !drawdown || drawdown.recovery === 'not-needed'
+    this.recovery.disabled = !recovered
+    if (recovered) {
+      this.locations.set(this.recovery, { timeMs: drawdown.recoveryMs! })
+      setText(this.recovery, 'Peak to recovery · ' + duration(drawdown.durationMs!) + ' at ' + clock(drawdown.recoveryMs!))
+    } else setText(this.recovery, drawdown?.recovery === 'unknown' ? 'Recovery unknown' : 'No recovery in range')
+    pressed(this.recovery, this.selected === this.recovery)
+    setText(this.coverage, coverage.priced + '/' + coverage.expected + ' minutes with prices')
+    setText(this.notes, [coverageNotes(coverage), summary.stale && 'Stale history'].filter(Boolean).join(' · '))
+    this.point(this.high, 'Observed high', summary.high, true)
+    this.point(this.low, 'Observed low', summary.low, true)
+    setText(this.volume, volumeText(summary.volume, coverage.expected))
+    setText(this.sources, [coverage.history && coverage.history + 'm history', coverage.live && coverage.live + 'm live',
+      'Drawdown uses 1m closes'].filter(Boolean).join(' · '))
+    this.showGaps(summary.gaps)
+  }
+
+  render(): void {
+    const { rangeMode, previewMs } = this.gestures
+    const { range, rangeDraftMs: first, series } = this.state
+    const disabled = !series || 60_000 % series.baseMs !== 0 || this.state.firstMs === null
+    if (this.mode.disabled !== disabled) this.mode.disabled = disabled
+    pressed(this.mode, rangeMode)
+    if (this.preview.hidden === rangeMode) this.preview.hidden = !rangeMode
+    if (rangeMode) setText(this.preview, (first === null ? 'First' : clock(first) + ' → Second') +
+      (previewMs === null ? ' boundary' : ' · ' + clock(previewMs) + ' UTC') + ' · ← → 1m · Enter to set · Esc to cancel')
+    // Both a draft and pointer motion leave the accepted measurement alone.
+    if (range === this.current) return
+    const active = this.summary.ownerDocument.activeElement as HTMLElement | null
+    const restore = this.summary.contains(active)
+    this.locations.clear()
+    if (!range || this.current?.startMs !== range.startMs || this.current.endMs !== range.endMs) this.resetLocation()
+    this.current = range
+    this.summary.hidden = !range
+    this.guide.hidden = !!range
+    if (range) this.update(range)
+    else {
+      this.expand(false)
+      this.gaps.replaceChildren()
+    }
+    if (this.selected && !this.location) this.resetLocation()
+    if (restore && (!active?.isConnected || active.closest('[hidden], :disabled'))) {
+      ;(range ? this.more : this.mode).focus({ preventScroll: true })
+    }
+  }
+}

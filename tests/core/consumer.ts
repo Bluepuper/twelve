@@ -1,0 +1,52 @@
+// Compile an actual consumer against the published package entry and declarations.
+import { init, type Chart, type ChartWithMinutes, type ChartWithRange, type Input, type RangeSummary } from 'which-came-first'
+
+const host = document.createElement('div')
+const chart = init(host, {
+  timeframeMs: 60_000,
+  onStatus(status) {
+    const state: 'loading' | 'live' | 'stale' | 'unverified' = status.state
+    if (status.newGap && state === 'live') host.dataset.gap = String(status.newGap[0])
+  },
+  onRangeChange(summary, reason) {
+    if (summary?.drawdown) host.dataset.loss = String(summary.drawdown.ratio)
+    if (reason === 'expired') host.dataset.range = 'expired'
+  },
+  onResync() {},
+  onDestroy() {},
+})
+const input = chart.setSeries({ symbol: 'DEMO', baseMs: 1_000, tickSize: 0.01 })
+const minutesAccepted: boolean = input.setMinutes({ symbol: 'DEMO', stale: false, bars: [
+  { startMs: -60_000, open: 100, high: 100, low: 100, close: 100 },
+] })
+const legacyInput: Input = { setHistory: input.setHistory, push: input.push, disconnected: input.disconnected }
+const legacyChart: Chart = { ...chart, setSeries: () => legacyInput }
+const existingChart: Chart = chart
+const withMinutes: ChartWithMinutes = chart
+const withRange: ChartWithRange = chart
+if (minutesAccepted) {
+  withMinutes.resize()
+  withRange.setRange(-60_000, 0)
+  const summary: RangeSummary | null = chart.getRange()
+  if (summary) host.dataset.range = String(summary.coverage.priced)
+  legacyChart.resize()
+  existingChart.goLive()
+}
+const cursor = { symbol: 'DEMO', epoch: 'A', seq: 0, closedBeforeMs: 1_000 }
+const accepted: boolean = input.setHistory({ ...cursor, fromMs: 0, slots: [
+  { startMs: 0, open: 100, high: 100, low: 100, close: 100, volume: 1 },
+] })
+if (accepted) {
+  input.push({ ...cursor, seq: 1, closedBeforeMs: 60_000, slot: { startMs: 59_000, empty: true } })
+  const answer = chart.inspect(0, 101, 99)
+  if (answer.first === 'unknown') host.textContent = answer.reason
+  if (typeof answer.upper === 'object') host.dataset.time = String(answer.upper.observedMs)
+  chart.pin()
+  chart.setTimeframe(300_000)
+  chart.clearPin()
+  chart.clearRange()
+  chart.goLive()
+  chart.resize()
+}
+input.disconnected()
+chart.destroy()

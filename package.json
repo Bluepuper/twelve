@@ -1,0 +1,38 @@
+{
+  "name": "which-came-first",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/chart.d.ts",
+      "import": "./dist/chart.js"
+    },
+    "./chart.css": "./dist/chart.css"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && cp src/chart.css dist/chart.css",
+    "check:core": "tsc -p tsconfig.core.json",
+    "check:consumer": "tsc -p tsconfig.consumer.json",
+    "setup:key": "node scripts/configure-key.mjs",
+    "demo": "node server/server.mjs",
+    "demo:replay": "node server/server.mjs --replay",
+    "test": "npm run check:core && npm run build && npm run check:consumer && npm run test:core && npm run test:replay && npm run test:credentials && npm run test:twelve",
+    "test:core": "node --expose-gc --test tests/core/*.test.mjs",
+    "test:replay": "node --test tests/replay/*.test.mjs",
+    "test:credentials": "node --test tests/credentials/*.test.mjs",
+    "test:twelve": "node --test tests/twelve/*.test.mjs",
+    "test:live": "node tests/live.mjs",
+    "test:live-browser": "node tests/live-browser.mjs",
+    "test:provider-ui": "node --test tests/provider-ui/*.test.mjs",
+    "test:browser": "node tests/acceptance/run.mjs",
+    "bench": "node tests/acceptance/bench.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.64.1",
+    "typescript": "5.9.3"
+  }
+}

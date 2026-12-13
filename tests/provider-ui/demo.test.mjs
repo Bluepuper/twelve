@@ -1,0 +1,680 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chromium } from 'playwright'
+import { startServer } from '../../server/server.mjs'
+import { assertLayout, button, reading } from '../acceptance/interactions.mjs'
+import { renderedCandles } from './candles.mjs'
+
+const key = 'provider-ui-injected-value'
+const minute = Date.parse('2025-05-01T10:42:00Z') / 1000
+const minuteMs = 60_000
+const historyTime = minute * 1000
+const timeout = 20_000
+const narrow = { viewport: { width: 320, height: 800 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true }
+
+async function until(predicate) {
+  const end = Date.now() + 4000
+  while (!predicate() && Date.now() < end) await delay(10)
+  assert.ok(predicate())
+}
+
+// Full browser → loopback WebSocket → real relay. Only the upstream socket
+// and history transport are replaced. Never read local credentials or contact a provider.
+async function setup(t, { configured = true, phone = false, path = '/demo/', clock = false,
+  fetchHistory = async () => new Response(null, { status: 503 }), now = () => historyTime,
+  historyTimeoutMs, historyIdleMs } = {}) {
+  const subscriptions = []
+  const historyRequests = []
+  const server = await startServer({
+    port: 0, apiKey: configured ? key : undefined, now, historyTimeoutMs, historyIdleMs,
+    fetchHistory(url, options) {
+      historyRequests.push(new URL(url))
+      return fetchHistory(url, options)
+    },
+    openSocket() {
+      const socket = {
+        closed: false,
+        close() { this.closed = true },
+        send(data) {
+          if (JSON.parse(data).action === 'subscribe') subscriptions.push(socket)
+        },
+        emit(value) { this.onmessage({ data: JSON.stringify(value) }) },
+        accept() { this.emit({ event: 'subscribe-status', status: 'ok', success: [{ symbol: 'BTC/USD' }] }) },
+        quote(second, price) { this.emit({ event: 'price', timestamp: minute + second, symbol: 'BTC/USD', price }) },
+      }
+      queueMicrotask(() => socket.onopen?.())
+      return socket
+    },
+  })
+  const browser = await chromium.launch()
+  const errors = []
+  const connections = []
+  const frameTypes = []
+  t.after(async () => {
+    await browser.close()
+    await server.close()
+    assert.deepEqual(errors, [])
+    assert.ok(subscriptions.every(socket => socket.closed))
+  })
+  async function open(pathname) {
+    const page = await browser.newPage(phone ? narrow : { viewport: { width: 1280, height: 900 } })
+    page.setDefaultTimeout(5000)
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => errors.push(message.text()))
+    page.on('request', request => {
+      if (!request.url().startsWith(server.origin + '/') || request.url().includes(key)) errors.push('Unsafe request')
+    })
+    page.on('websocket', socket => {
+      connections.push(socket.url())
+      const upstream = new URL(socket.url()).pathname === '/twelve'
+      if (!socket.url().startsWith(server.origin.replace('http:', 'ws:') + '/') || socket.url().includes(key)) {
+        errors.push('Unsafe socket')
+      }
+      socket.on('framereceived', ({ payload }) => {
+        if (String(payload).includes(key)) errors.push('Credential in frame')
+        if (upstream) frameTypes.push(JSON.parse(payload).type)
+      })
+    })
+    if (clock) await page.clock.install()
+    await page.goto(server.origin + pathname)
+    return page
+  }
+  const page = await open(path)
+  return {
+    page, open, subscriptions, connections, historyRequests, frameTypes,
+    async next(index = 0) {
+      await until(() => subscriptions.length > index)
+      return subscriptions[index]
+    },
+  }
+}
+
+const paint = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+const historyBar = (offset, open, high, low, close) => ({
+  datetime: new Date(historyTime + offset * minuteMs).toISOString().slice(0, 19).replace('T', ' '),
+  open: String(open), high: String(high), low: String(low), close: String(close),
+})
+const historyResponse = values => Response.json({
+  status: 'ok', meta: { symbol: 'BTC/USD', interval: '1min', exchange_timezone: 'UTC' }, values,
+})
+
+test('closed REST candles paint before any quote and stay interactive until provider time advances', { timeout }, async t => {
+  const { page, next, historyRequests, connections, frameTypes } = await setup(t, {
+    path: '/demo/#twelve', clock: true,
+    fetchHistory: async () => historyResponse([
+      historyBar(-1, 100006, 100010, 100003, 100004),
+      historyBar(-2, 100000, 100007, 99998, 100005),
+    ]),
+  })
+  const upstream = await next()
+  const canvas = page.locator('.wc-main')
+  await page.getByText('History', { exact: true }).waitFor({ timeout: 2000 })
+  await paint(page)
+  const candles = await renderedCandles(canvas)
+  assert.deepEqual(candles.map(candle => candle.color), ['up', 'down'])
+  assert.equal(historyRequests.length, 1)
+  await page.getByText('Awaiting a price', { exact: true }).waitFor()
+  const chart = await page.locator('.wc-chart').elementHandle()
+  const box = await canvas.boundingBox()
+  await page.mouse.move(box.x + candles[0].x, box.y + box.height / 2)
+  await paint(page)
+  assert.deepEqual((await reading(page)).slice(0, 4), ['100000.00', '100007.00', '99998.00', '100005.00'])
+  assert.equal(await page.locator('.wc-time').innerText(), '10:40 UTC')
+  assert.match(await page.locator('.wc-price').textContent(), /^Pointer \d/)
+
+  upstream.accept()
+  upstream.quote(5, 100000)
+  await page.getByText('$100,000.00', { exact: true }).waitFor()
+  for (let second = 1; second <= 61; second++) {
+    await page.clock.runFor(1000)
+    upstream.quote(5, 100000 + second / 100)
+  }
+  await page.getByText('$100,000.61', { exact: true }).waitFor()
+  assert.match(await page.locator('#quote-time').innerText(), /10:42:05 UTC/)
+  assert.deepEqual(await renderedCandles(canvas), candles)
+  assert.equal(await page.locator('.wc-quality').innerText(), 'History')
+  assert.equal(await page.locator('.wc-chart').getAttribute('data-pinned'), 'false')
+  assert.equal(frameTypes.filter(type => type === 'quote').length, 62)
+  assert.ok(!frameTypes.some(type => ['snapshot', 'event', 'heartbeat'].includes(type)))
+
+  await page.mouse.move(0, 0)
+  upstream.quote(66, 100002)
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.deepEqual(await reading(page), ['100000.00', '100000.61', '100000.00', '100000.61', '62'])
+  assert.equal(await page.locator('.wc-quality').innerText(), 'Incomplete')
+  assert.deepEqual(await canvas.boundingBox(), box)
+  assert.equal(connections.length, 1)
+  assert.ok(await chart.evaluate(node => node.isSameNode(document.querySelector('.wc-chart'))))
+  assert.equal((await renderedCandles(canvas)).length, 3)
+  assert.equal(frameTypes.filter(type => type === 'snapshot').length, 1)
+})
+
+async function sameSource(page, connections, source) {
+  const total = connections.length
+  const pinned = await page.locator('.wc-chart[data-pinned=true]').elementHandle()
+  await page.locator('#' + source).click()
+  await page.evaluate(async hash => {
+    if (location.hash === '#' + hash) return
+    await new Promise(resolve => {
+      window.addEventListener('hashchange', resolve, { once: true })
+      location.hash = hash
+    })
+  }, source)
+  await paint(page)
+  assert.ok(await pinned.evaluate(node => node.isConnected && node.dataset.pinned === 'true'))
+  assert.equal(connections.length, total)
+}
+
+test('historical prices support touch, keyboard navigation and timeframe changes on a narrow screen', { timeout }, async t => {
+  const values = Array.from({ length: 90 }, (_, i) => i + 1).filter(i => i !== 2 && i !== 5)
+    .map(i => historyBar(-i, 100000 - i, 100002 - i, 99999 - i, 100000.5 - i))
+  const { page, next, historyRequests, frameTypes } = await setup(t, {
+    path: '/demo/#twelve', phone: true, fetchHistory: async () => historyResponse(values),
+  })
+  const upstream = await next()
+  const canvas = page.locator('.wc-main')
+  const quality = page.locator('.wc-quality')
+  await quality.filter({ hasText: /^History$/ }).waitFor()
+  await assertLayout(page)
+  const initial = await renderedCandles(canvas)
+  assert.ok(initial.length >= 6 && initial.length < values.length)
+  for (const [frame, bar] of [
+    ['5m', ['99999.00', '100001.00', '99998.00', '99999.50', '–']],
+    ['15m', ['99988.00', '100001.00', '99987.00', '99999.50', '–']],
+  ]) {
+    await button(page, frame).tap()
+    await paint(page)
+    assert.equal(await quality.innerText(), 'History')
+    assert.deepEqual(await reading(page), bar)
+    await assertLayout(page)
+    if (frame === '5m') {
+      const newest = (await renderedCandles(canvas)).at(-1)
+      const bounds = await canvas.boundingBox()
+      await page.touchscreen.tap(bounds.x + newest.x, bounds.y + bounds.height / 2)
+      const spoken = page.locator('.wc-primary [role=status]')
+      await canvas.press('ArrowLeft')
+      await spoken.filter({ hasText: /10:35 UTC, History, Incomplete .*No second-level evidence/ }).waitFor({ state: 'attached' })
+      await canvas.press('ArrowRight')
+      await spoken.filter({ hasText: /10:40 UTC, History, Forming .*No second-level evidence/ }).waitFor({ state: 'attached' })
+    }
+  }
+  await button(page, '1m').tap()
+  await paint(page)
+  await canvas.scrollIntoViewIfNeeded()
+  const current = await renderedCandles(canvas)
+  const box = await canvas.boundingBox()
+  await page.touchscreen.tap(box.x + current.at(-1).x, box.y + box.height / 2)
+  await page.getByText(/no second-level evidence/i).first().waitFor()
+  assert.equal(await button(page, 'Pin').isVisible(), false)
+  assert.deepEqual(await reading(page), ['99999.00', '100001.00', '99998.00', '99999.50', '–'])
+  await canvas.press('ArrowLeft')
+  await paint(page)
+  assert.equal(await page.locator('.wc-time').innerText(), '10:40 UTC')
+  assert.deepEqual(await reading(page), ['–', '–', '–', '–', '–'])
+  await canvas.press('ArrowLeft')
+  await canvas.press('Enter')
+  await paint(page)
+  assert.equal(await page.locator('.wc-time').innerText(), '10:39 UTC')
+  assert.equal(await button(page, 'Pin').isVisible(), false)
+  await canvas.press('=')
+  await page.locator('.wc-chart[data-following=false]').waitFor()
+  await paint(page)
+  const pitch = candles => {
+    const gaps = candles.slice(1).map((body, i) => body.x - candles[i].x).sort((a, b) => a - b)
+    return gaps[Math.floor(gaps.length / 2)]
+  }
+  assert.ok(pitch(await renderedCandles(canvas)) > pitch(current))
+  await canvas.press('PageUp')
+  await paint(page)
+  const pannedTime = await page.locator('.wc-time').innerText()
+  assert.ok(pannedTime < '10:39 UTC')
+
+  // The first live snapshot must preserve the position of candles already in view.
+  const panned = await renderedCandles(canvas)
+  assert.ok(panned.length >= 4)
+  upstream.accept()
+  upstream.quote(5, 100000)
+  upstream.quote(66, 100001)
+  await page.locator('.wc-chart[data-status=unverified][data-following=false]').waitFor()
+  assert.equal(await page.locator('.wc-time').innerText(), pannedTime)
+  assert.deepEqual(await renderedCandles(canvas), panned)
+  assert.deepEqual(await canvas.boundingBox(), box)
+
+  await canvas.press('End')
+  await page.locator('.wc-chart[data-following=true]').waitFor()
+  // Neither timeframe change should request the same minute data again.
+  for (const [frame, bar] of [
+    ['5m', ['99999.00', '100001.00', '99998.00', '100000.00', '–']],
+    ['15m', ['99988.00', '100001.00', '99987.00', '100000.00', '–']],
+  ]) {
+    await button(page, frame).tap()
+    await paint(page)
+    assert.equal(await quality.innerText(), 'Mixed')
+    assert.deepEqual(await reading(page), bar)
+    await assertLayout(page)
+  }
+  assert.equal(historyRequests.length, 1)
+  assert.equal(frameTypes.filter(type => type === 'minutes').length, 1)
+})
+
+test('only changed digits roll with the quote, including 9 to 0 and back', { timeout }, async t => {
+  const { page, next } = await setup(t)
+  const socket = await next()
+  socket.accept()
+  const price = page.locator('#quote-price')
+  // Freeze rolls on insertion so the samples don't depend on wall-clock timing.
+  await price.evaluate(el => {
+    new MutationObserver(() => {
+      for (const roll of el.getAnimations({ subtree: true })) {
+        if (roll.playState === 'running') roll.pause()
+      }
+    }).observe(el, { childList: true, subtree: true })
+  })
+  let count = 0
+  async function quote(value, expected) {
+    socket.quote(5, value)
+    await page.getByText(++count + ' received', { exact: true }).waitFor()
+    assert.equal(await price.innerText(), expected)
+    return price.evaluate(el => el.getAnimations({ subtree: true }).map(roll => {
+      const { delay, duration } = roll.effect.getTiming()
+      const y = fraction => {
+        roll.currentTime = delay + duration * fraction
+        return roll.effect.target.getBoundingClientRect().y
+      }
+      const start = y(0), middle = y(.5), end = y(1)
+      roll.finish()
+      return {
+        steps: Math.round((end - start) / el.getBoundingClientRect().height),
+        eased: Math.abs(middle - start) > Math.abs(end - middle),
+      }
+    }))
+  }
+  assert.deepEqual(await quote(47708.291, '$47,708.29'), [])
+  assert.deepEqual(await quote(47708.29, '$47,708.29'), [])
+  // Only the dollar units and the last cent change. The latter passes through 0 and 1.
+  for (const [value, text, direction] of [[47709.22, '$47,709.22', 1], [47708.29, '$47,708.29', -1]]) {
+    const rolls = await quote(value, text)
+    assert.deepEqual(rolls.map(roll => direction * roll.steps).sort(), [1, 3])
+    assert.ok(rolls.every(roll => roll.eased))
+    await paint(page)
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.deepEqual(await quote(47709.22, '$47,709.22'), [])
+})
+
+test('waiting, history, preview and observed prices keep the plot and guide in place', { timeout }, async t => {
+  const pending = Promise.withResolvers()
+  const { page, next } = await setup(t, { phone: true, fetchHistory: () => pending.promise })
+  const socket = await next()
+  const positions = async () => {
+    const result = []
+    for (const width of [320, 350, 360, 640]) {
+      await page.setViewportSize({ width, height: 800 })
+      await paint(page)
+      await assertLayout(page)
+      result.push(await page.locator('.wc-main, .guide').evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().y)))
+    }
+    return result
+  }
+  const initial = await positions()
+  pending.resolve(historyResponse([historyBar(-1, 100000, 100007, 99998, 100005)]))
+  await page.locator('.wc-quality').filter({ hasText: 'History' }).waitFor()
+  assert.deepEqual(await positions(), initial)
+  socket.accept()
+  for (let i = 0; i < 60; i++) socket.quote(0, 100000 + i / 100)
+  await page.getByText('60 received', { exact: true }).waitFor()
+  assert.deepEqual(await positions(), initial)
+  socket.quote(60, 100001)
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.deepEqual(await positions(), initial)
+})
+
+test('a live-first pin survives late overlapping history shared by cold and warm viewers', { timeout }, async t => {
+  const fetch = Promise.withResolvers()
+  const { page, open, next, connections, subscriptions, historyRequests, frameTypes } = await setup(t, {
+    path: '/demo/#twelve', now: () => historyTime + minuteMs + 2000, fetchHistory: () => fetch.promise,
+  })
+  const upstream = await next()
+  await until(() => historyRequests.length === 1)
+  const second = await open('/demo/#twelve')
+  await until(() => connections.length === 2)
+  upstream.accept()
+  upstream.quote(5, 100000)
+  upstream.quote(30, 100003)
+  upstream.quote(60, 100001)
+  await second.locator('.wc-chart[data-status=unverified]').waitFor()
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.equal(subscriptions.length, 1)
+  assert.equal(historyRequests.length, 1)
+  const canvas = page.locator('.wc-main')
+  const box = await canvas.boundingBox()
+  const [bar] = await renderedCandles(canvas)
+  await page.mouse.click(box.x + bar.x, box.y + box.height / 2)
+  await button(page, 'Pin').click()
+  await page.locator('.wc-chart[data-pinned=true]').waitFor()
+  const before = await reading(page)
+  assert.deepEqual(before, ['100000.00', '100003.00', '100000.00', '100003.00', '2'])
+
+  fetch.resolve(historyResponse([
+    historyBar(0, 100009, 100018, 99990, 100011),
+    historyBar(-1, 100002, 100006, 99993, 100000),
+  ]))
+  await until(() => frameTypes.filter(type => type === 'minutes').length === 2)
+  await paint(page)
+  assert.equal(await page.locator('.wc-chart').getAttribute('data-pinned'), 'true')
+  assert.deepEqual(await reading(page), before)
+  assert.equal((await renderedCandles(canvas)).length, 2)
+  await second.reload()
+  await until(() => frameTypes.filter(type => type === 'minutes').length === 3)
+  await second.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.equal((await renderedCandles(second.locator('.wc-main'))).length, 2)
+  assert.equal(historyRequests.length, 1)
+  assert.equal(subscriptions.length, 1)
+})
+
+test('warm reload keeps published candle boundaries when the relay restores sparse quotes', { timeout }, async t => {
+  const { page, next, historyRequests, frameTypes } = await setup(t, {
+    path: '/demo/#twelve', now: () => historyTime + 2 * minuteMs,
+    fetchHistory: async () => historyResponse([
+      historyBar(0, 100000, 100010, 100000, 100006),
+      historyBar(1, 100006, 100007, 100001, 100002),
+    ]),
+  })
+  const first = await next()
+  await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+  first.accept()
+  for (const [second, value] of [[5, 100000], [5, 100010], [65, 100006], [65, 100003], [120, 100001]]) {
+    first.quote(second, value)
+  }
+  await until(() => frameTypes.includes('event'))
+  await button(page, 'Disconnect').click()
+  await until(() => first.closed)
+  await page.reload()
+  const resumed = await next(1)
+  const canvas = page.locator('.wc-main')
+  await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+  const cached = await renderedCandles(canvas)
+  assert.deepEqual(cached.map(bar => bar.color), ['up', 'down'])
+  const latest = ['100006.00', '100007.00', '100001.00', '100002.00', '–']
+  assert.deepEqual(await reading(page), latest)
+  resumed.accept()
+  resumed.quote(120, 100002)
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.equal(historyRequests.length, 1)
+  assert.deepEqual(await renderedCandles(canvas), cached)
+  assert.deepEqual(await reading(page), latest)
+  const box = await canvas.boundingBox()
+  await page.mouse.move(box.x + cached[0].x, box.y + box.height / 2)
+  await paint(page)
+  assert.deepEqual(await reading(page), ['100000.00', '100010.00', '100000.00', latest[0], '–'])
+  await page.mouse.move(0, 0)
+  resumed.quote(180, 100003)
+  await page.locator('.wc-time').filter({ hasText: '10:44 UTC' }).waitFor()
+  assert.deepEqual(await reading(page), ['100001.00', '100002.00', '100001.00', '100002.00', '2'])
+  assert.equal((await renderedCandles(canvas)).length, 3)
+})
+
+test('reconnect displays stale cached candles immediately and keeps history if streaming fails', { timeout }, async t => {
+  let now = historyTime
+  let fetches = 0
+  const refresh = Promise.withResolvers()
+  const { page, next, historyRequests, frameTypes } = await setup(t, {
+    path: '/demo/#twelve',
+    now: () => now,
+    fetchHistory: async () => ++fetches === 1
+      ? historyResponse([historyBar(-1, 100005, 100007, 100000, 100001)])
+      : refresh.promise,
+  })
+  const first = await next()
+  await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+  const cached = await reading(page)
+  await button(page, 'Disconnect').click()
+  await until(() => first.closed)
+  assert.deepEqual(await reading(page), cached)
+  now += 5 * minuteMs
+  await button(page, 'Reconnect').click()
+  const resumed = await next(1)
+  await page.locator('.wc-quality').filter({ hasText: /^Stale history$/ }).waitFor()
+  await page.locator('#market-notice').filter({ hasText: /stale history/i }).waitFor()
+  assert.equal(historyRequests.length, 2)
+  assert.deepEqual(await reading(page), cached)
+  assert.equal((await renderedCandles(page.locator('.wc-main'))).length, 1)
+  refresh.resolve(historyResponse([historyBar(4, 100008, 100010, 100006, 100009)]))
+  await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+  assert.deepEqual(await reading(page), ['100008.00', '100010.00', '100006.00', '100009.00', '–'])
+  resumed.onerror()
+  await page.locator('#market-notice').filter({ hasText: /price feed is unavailable/i }).waitFor()
+  assert.deepEqual(await reading(page), ['100008.00', '100010.00', '100006.00', '100009.00', '–'])
+  assert.ok(!frameTypes.some(type => ['quote', 'snapshot', 'event', 'heartbeat'].includes(type)))
+  assert.equal(historyRequests.length, 2)
+})
+
+for (const [failure, fetchHistory] of [
+  ['HTTP 429', async () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } })],
+  ['malformed history', async () => historyResponse([historyBar(-1, 100, 98, 97, 101)])],
+  ['history timeout', async (url, { signal }) => new Promise(resolve => {
+    signal.addEventListener('abort', () => resolve(new Response(null, { status: 503 })), { once: true })
+  })],
+]) {
+  test(failure + ' leaves the quote stream usable and reports history failure', { timeout }, async t => {
+    const { page, next, frameTypes, historyRequests, connections } = await setup(t, {
+      path: '/demo/#twelve', fetchHistory, historyTimeoutMs: 250,
+    })
+    const upstream = await next()
+    await page.locator('#market-notice').filter({ hasText: 'History unavailable' }).waitFor()
+    assert.equal(historyRequests.length, 1)
+    assert.ok(frameTypes.includes('history-error'))
+    upstream.accept()
+    upstream.quote(6, 100001)
+    await page.getByText('$100,001.00', { exact: true }).waitFor()
+    upstream.quote(7, 100002)
+    await page.locator('.wc-chart[data-status=unverified]').waitFor()
+    assert.deepEqual(await reading(page), ['100001.00', '100001.00', '100001.00', '100001.00', '1'])
+    assert.equal(connections.length, 1)
+  })
+}
+
+test('switching to replay and closing the last viewer cancel in-flight history', { timeout }, async t => {
+  const requests = []
+  const { page, next, historyRequests, frameTypes } = await setup(t, {
+    path: '/demo/#twelve', historyIdleMs: 10,
+    fetchHistory(url, { signal }) {
+      const fetch = Promise.withResolvers()
+      requests.push({ ...fetch, signal })
+      return fetch.promise
+    },
+  })
+  const first = await next()
+  await until(() => requests.length === 1)
+  await button(page, 'Synthetic replay').click()
+  await page.locator('.wc-chart[data-status=live]').waitFor()
+  await until(() => first.closed && requests[0].signal.aborted)
+  requests[0].resolve(historyResponse([historyBar(-1, 10, 13, 9, 12)]))
+  await paint(page)
+  assert.equal(await page.locator('.wc-symbol').innerText(), 'DEMO')
+  assert.equal(frameTypes.includes('minutes'), false)
+  await button(page, 'Twelve Data').click()
+  const second = await next(1)
+  await until(() => requests.length === 2)
+  await page.close()
+  await until(() => second.closed && requests[1].signal.aborted)
+  requests[1].resolve(historyResponse([historyBar(-1, 20, 24, 19, 22)]))
+  assert.equal(historyRequests.length, 2)
+  assert.equal(frameTypes.includes('minutes'), false)
+})
+
+test('default offline replay keeps its pin on reselect and exposes terminal-only setup', { timeout }, async t => {
+  const { page, subscriptions, connections, historyRequests } = await setup(t, { configured: false, phone: true })
+  await page.locator('#replay[aria-pressed=true]').waitFor()
+  await button(page, 'Pin').tap()
+  await sameSource(page, connections, 'replay')
+  await button(page, 'Twelve Data').tap()
+  await page.locator('#setup').waitFor()
+  assert.match(await page.locator('#setup').innerText(), /npm run setup:key/)
+  assert.equal(await page.locator('input, .wc-chart').count(), 0)
+  await assertLayout(page)
+  await button(page, 'Check connection').tap()
+  await page.locator('#setup').waitFor()
+  assert.equal(subscriptions.length, 0)
+  assert.equal(connections.length, 1)
+  await page.goBack()
+  await page.locator('.wc-chart[data-status=live][data-pinned=false]').waitFor()
+  assert.equal(connections.length, 2)
+  assert.equal(historyRequests.length, 0)
+})
+
+test('configured source renders preview, closed quotes, gaps and corrections without mixing replay', { timeout }, async t => {
+  const { page, connections, next } = await setup(t)
+  const upstream = await next()
+  await page.locator('#twelve[aria-pressed=true]').waitFor()
+  assert.ok(await page.locator('#scenario').isHidden())
+  assert.ok(await page.locator('#reset').isHidden())
+  assert.equal(new URL(connections[0]).pathname, '/twelve')
+  upstream.accept()
+  upstream.quote(0, 100000)
+  upstream.quote(0, 100000.501)
+  await page.getByText('$100,000.50', { exact: true }).waitFor()
+  await page.getByText('2 received', { exact: true }).waitFor()
+  await page.locator('.wc-chart[data-status=loading]').waitFor()
+  assert.ok(await page.locator('.wc-reading').isHidden())
+  upstream.quote(1, 100000.3)
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.deepEqual(await reading(page), ['100000.00', '100000.50', '100000.00', '100000.50', '2'])
+  assert.equal(await page.locator('.wc-quality').innerText(), 'Forming')
+  for (const [sec, value] of [[2, 100003], [3, 99997], [5, 100000], [60, 100000.7]]) upstream.quote(sec, value)
+  await page.locator('.wc-quality').filter({ hasText: 'Incomplete' }).waitFor()
+  const canvas = page.locator('.wc-main')
+  await canvas.press('ArrowLeft')
+  await canvas.press('Enter')
+  await page.getByText('Upper seen first', { exact: true }).waitFor()
+  assert.deepEqual(await reading(page), ['100000.00', '100003.00', '99997.00', '100000.00', '6'])
+  assert.match(await page.locator('.wc-reading').innerText(), /Quotes/)
+  assert.deepEqual(await page.locator('.wc-gap').allTextContents(), ['Gap 10:42:04', 'Gap 10:42:06–10:42:59'])
+  assert.match(await page.locator('.wc-reason').innerText(), /coverage is unverified/)
+  await button(page, 'Pin').click()
+  await sameSource(page, connections, 'twelve')
+  await assertLayout(page)
+  await button(page, 'Disconnect').click()
+  await until(() => upstream.closed)
+  await page.locator('.wc-chart[data-status=stale][data-pinned=true]').waitFor()
+  await button(page, 'Reconnect').click()
+  const resumed = await next(1)
+  resumed.accept()
+  resumed.quote(61, 100001)
+  await page.locator('.wc-chart[data-status=unverified][data-pinned=true]').waitFor()
+  resumed.quote(1, 99996)
+  await page.getByText('Lower seen first', { exact: true }).waitFor()
+  assert.equal(await page.locator('#quote-price').innerText(), '$100,001.00')
+  assert.match(await page.locator('.wc-changes-summary').innerText(), /quote count changed/)
+  await page.locator('.wc-change').click()
+  await page.locator('.wc-extra').filter({ hasText: 'Quotes 1 → 2' }).waitFor()
+  await button(page, 'As seen').press('Space')
+  await page.getByText('Upper seen first', { exact: true }).waitFor()
+  await button(page, 'Now').press('Enter')
+  await page.getByText('Lower seen first', { exact: true }).waitFor()
+  assert.doesNotMatch(await page.locator('.wc-chart').innerText(), /Volume|OHLCV/)
+  assert.ok(!(await page.content()).includes(key))
+  await page.setViewportSize(narrow.viewport)
+  await paint(page)
+  await assertLayout(page)
+  await button(page, 'Synthetic replay').click()
+  await until(() => resumed.closed)
+  await page.locator('.wc-chart[data-status=live][data-pinned=false]').waitFor()
+  await page.locator('#pin-change').waitFor()
+  assert.equal(await page.locator('.wc-chart').count(), 1)
+  assert.equal(await page.locator('.wc-symbol').innerText(), 'DEMO')
+  assert.equal(await page.locator('#quote-price').textContent(), '')
+  assert.equal(await page.locator('.wc-answer').innerText(), 'Upper first')
+  assert.ok(await page.locator('#market').isHidden())
+})
+
+test('direct replay never subscribes, rejection requires Retry, changing modes cancels backoff', { timeout }, async t => {
+  const { page, subscriptions, next, historyRequests } = await setup(t, { path: '/demo/#replay', phone: true })
+  await page.locator('.wc-chart[data-status=live]').waitFor()
+  assert.equal(subscriptions.length, 0)
+  assert.equal(historyRequests.length, 0)
+  await button(page, 'Twelve Data').tap()
+  const first = await next()
+  first.emit({ event: 'subscribe-status', status: 'error', message: key })
+  await page.locator('#market-notice').filter({ hasText: 'Subscription declined' }).waitFor()
+  await delay(850)
+  assert.equal(subscriptions.length, 1)
+  await button(page, 'Retry').tap()
+  const second = await next(1)
+  second.accept()
+  second.quote(10, 100000.51)
+  second.quote(31, 100000.52)
+  second.quote(60, 100000.53)
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  await page.locator('.wc-main').press('ArrowLeft')
+  await page.locator('.wc-main').press('Enter')
+  await page.getByText('Order unknown', { exact: true }).waitFor()
+  assert.match(await page.locator('.wc-reason').innerText(), /provisional/)
+  await assertLayout(page)
+  second.onerror()
+  await page.getByText('Reconnecting', { exact: true }).waitFor()
+  await button(page, 'Synthetic replay').tap()
+  await page.locator('.wc-chart[data-status=live]').waitFor()
+  await delay(850)
+  assert.equal(subscriptions.length, 2)
+})
+
+test('sixty seconds of local arrival time cannot advance a repeated provider timestamp', { timeout }, async t => {
+  const { page, connections, next } = await setup(t, { clock: true })
+  const peer = await next()
+  peer.accept()
+  peer.quote(5, 100000)
+  await page.getByText('1 received', { exact: true }).waitFor()
+  await page.clock.fastForward(61_000)
+  peer.quote(5, 100001)
+  await page.getByText('$100,001.00', { exact: true }).waitFor()
+  await paint(page)
+  assert.equal(await page.locator('#quote-count').innerText(), '1 received')
+  assert.match(await page.locator('#quote-time').innerText(), /10:42:05 UTC/)
+  assert.match(await page.locator('#market-notice').innerText(), /later provider timestamp/)
+  assert.equal(await page.locator('.wc-chart').getAttribute('data-status'), 'loading')
+  assert.ok(await page.locator('.wc-reading').isHidden())
+  peer.quote(66, 100002)
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.deepEqual(await reading(page), ['100000.00', '100001.00', '100000.00', '100001.00', '2'])
+  assert.equal(await page.locator('.wc-quality').innerText(), 'Incomplete')
+  assert.equal(connections.length, 1)
+  await page.clock.fastForward(11_000)
+  await until(() => peer.closed)
+  await page.locator('.wc-chart[data-status=stale]').waitFor()
+})
+
+test('a shortened history leaves the pin stale until Start fresh explicitly discards it', { timeout }, async t => {
+  const { page, subscriptions } = await setup(t, { path: '/demo/#replay', phone: true })
+  const start = minute * 1000
+  const slots = Array.from({ length: 60 }, (_, i) => ({
+    startMs: start + i * 1000, open: 100, high: 100, low: 100, close: 100, volume: 1,
+  }))
+  let initial = true
+  await page.routeWebSocket(/\/twelve$/, ws => {
+    const history = initial ? slots : slots.slice(-2)
+    ws.send(JSON.stringify({ type: 'snapshot', data: {
+      symbol: 'BTC/USD', epoch: initial ? 'original' : 'restarted', seq: history.length,
+      fromMs: history[0].startMs, closedBeforeMs: start + 60_000, slots: history,
+    } }))
+    initial = false
+  })
+  await button(page, 'Twelve Data').tap()
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  const chart = page.locator('.wc-main')
+  await chart.press('ArrowLeft')
+  await chart.press('Enter')
+  await button(page, 'Pin').tap()
+  await page.locator('[data-pinned=true]').waitFor()
+  await button(page, 'Disconnect').tap()
+  await button(page, 'Reconnect').tap()
+  await page.locator('#market-notice').filter({ hasText: 'History rejected' }).waitFor()
+  await page.locator('.wc-chart[data-status=stale][data-pinned=true]').waitFor()
+  assert.equal((await reading(page)).at(-1), '60')
+  await assertLayout(page)
+  await button(page, 'Start fresh').tap()
+  await page.locator('.wc-chart[data-status=unverified][data-pinned=false]').waitFor()
+  assert.equal((await reading(page)).at(-1), '2')
+  assert.equal(subscriptions.length, 0)
+})
