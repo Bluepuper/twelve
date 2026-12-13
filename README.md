@@ -33,7 +33,9 @@ The first viewer starts one [time series request](https://twelvedata.com/docs/ma
 
 **Explore older prices.** On minute and hour charts, drag the chart to the right, scroll horizontally toward earlier times or press Page Up. Near the oldest candle the chart loads the preceding 24 hours automatically, keeping your position and zoom. Continue panning as far back as the provider has data. All minute and hour intervals reuse the same minutes. **Go live** returns to the latest prices. The chart shows up to one day at a time.
 
-**Last quote** shows the latest BTC/USD price and its provider timestamp in UTC. The price can change several times at the same timestamp. Only a later timestamp closes a second. The chart rounds prices to cents and counts received quotes. Live coverage remains unverified.
+**Last quote** shows the latest BTC/USD price and its provider timestamp. The price can change several times at the same timestamp. Only a later timestamp closes a second. The chart rounds prices to cents and counts received quotes. Live coverage remains unverified.
+
+**Choose a time zone.** Open the selector at the bottom right of the plot. UTC is the default. Choose a fixed offset or **Local** to use your device’s current UTC offset. The chart and **Last quote** update immediately, and the demo remembers your choice after reload. Candles and measured ranges keep their UTC boundaries.
 
 **Sparse quotes** means a closed candle has prices but some seconds are unobserved. Even 60 quotes can share a single timestamp. Choose a closed live candle to inspect the available seconds and pin them. **History** and **Mixed** candles include published minute prices, so they show a dash for the quote count and cannot establish the order of two observations. An amber underline marks missing minutes within a priced candle. Stripes mark a gap with no prices.
 
@@ -57,9 +59,9 @@ If a published candle arrives after you pin sparse quotes, the range uses the pu
 
 ## Measure and inspect
 
-1. Choose **Range** and click or tap two UTC boundaries in either order. Both snap to whole minutes, including on a 15m chart. With the plot focused, use the arrow keys to step through minutes and Enter to set each boundary. Escape cancels a draft.
+1. Choose **Range** and click or tap two boundaries in either order. Both snap to whole UTC minutes, including on a 15m chart. With the plot focused, use the arrow keys to step through minutes and Enter to set each boundary. Escape cancels a draft.
 2. Read return, drawdown and price coverage. Open range details and select an extreme, peak, trough, recovery or gap to locate it on the chart. Pan, zoom or switch timeframes to examine the same interval. **Go live** resumes following the latest prices.
-3. Hover, tap or use the arrow keys and Enter to inspect a candle or gap. Read its UTC bounds, OHLC, coverage and latest accepted change. A closed live candle with received observations also supports upper and lower levels for the first-hit comparison.
+3. Hover, tap or use the arrow keys and Enter to inspect a candle or gap. Read its time bounds, OHLC, coverage and latest accepted change. A closed live candle with received observations also supports upper and lower levels for the first-hit comparison.
 4. Choose **Pin** to save the observations and levels. Compare **As seen** and **Now** at the same levels. If you edit them, **Restore levels** brings back the pinned values. Use **Release candle** or **Clear range** to clear either selection independently.
 
 Drag to pan or pinch to zoom on touch screens. With the canvas focused, use `+` and `−` to zoom, Page Up or Page Down to pan and End to follow live prices.

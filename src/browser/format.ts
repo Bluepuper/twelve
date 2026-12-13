@@ -1,33 +1,8 @@
 import type { Bar, Coverage, Slot, VolumeSummary } from '../core/index.js'
 
-export function clock(time: number, seconds = false, millis = false): string {
-  const t = new Date(time).toISOString()
-  return t.slice(11, millis ? 23 : seconds ? 19 : 16)
-}
-
-const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
-export function dayLabel(time: number): string {
-  const date = new Date(time)
-  return date.getUTCDate() + ' ' + months[date.getUTCMonth()]
-}
-
-export function earlierDay(time: number, frontier: number): boolean {
-  return Math.floor(time / 86_400_000) < Math.floor((frontier - 1) / 86_400_000)
-}
-
 export function duration(ms: number): string {
   if (ms >= 3_600_000 && ms % 3_600_000 === 0) return ms / 3_600_000 + 'h'
   return ms % 60_000 === 0 ? ms / 60_000 + 'm' : ms % 1000 === 0 ? ms / 1000 + 's' : ms + 'ms'
-}
-
-export function interval(start: number, end: number, reference?: number): string {
-  const day = (t: number) => new Date(t).toISOString().slice(0, 10)
-  const dates = day(start) !== day(end)
-  const seconds = end - start < 60_000
-  const label = (t: number) => (dates ? day(t) + ' ' : '') + clock(t, seconds || t % 60_000 !== 0, t % 1000 !== 0)
-  const prefix = !dates && reference !== undefined && earlierDay(start, reference) ? dayLabel(start) + ' ' : ''
-  return prefix + label(start) + '–' + label(end) + ' UTC'
 }
 
 export function volumeText(volume: VolumeSummary, expected: number): string {

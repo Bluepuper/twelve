@@ -1,7 +1,8 @@
 import { priceRange, priceStep, priceY, timeX, xTime, yPrice } from '../core/index.js'
 import type { Bar, Bucket, ChartState, Range } from '../core/index.js'
 import { badge, bold, candle, clamp, font, gapBand, line, palette, surface } from './canvas.js'
-import { clock, dayLabel, price } from './format.js'
+import { price } from './format.js'
+import type { ChartTime } from './time.js'
 
 export type PointerMark = { x: number, y: number } | { timeMs: number, located?: boolean }
 type Guide = { timeMs: number, price?: number }
@@ -53,7 +54,7 @@ export class Plot {
   private range?: Range
   private gutter = 0
 
-  constructor(readonly canvas: HTMLCanvasElement, private quotes = false) {}
+  constructor(readonly canvas: HTMLCanvasElement, private picker: HTMLElement, private quotes = false) {}
 
   reset(): void {
     this.range = undefined
@@ -61,7 +62,7 @@ export class Plot {
     this.plotWidth = this.plotHeight = 0
   }
 
-  draw(state: ChartState, dpr: number, mark: PointerMark | null, holdRange: boolean, guide?: Guide) {
+  draw(state: ChartState, dpr: number, zone: ChartTime, mark: PointerMark | null, holdRange: boolean, guide?: Guide) {
     const tf = state.timeframeMs
     const seconds = tf < 60_000
     const waiting = (this.quotes || seconds) && state.displayFrontierMs === null
@@ -125,7 +126,7 @@ export class Plot {
       const bucket = state.bucket(t)
       const q = fmt(Math.round(yPrice(point.y, range, h) / tick) * tick)
       const located = mark && 'timeMs' in mark && mark.located && guide
-      if (!located) cross = { x: tx(t + tf / 2), y: point.y, time: clock(t, seconds), price: q }
+      if (!located) cross = { x: tx(t + tf / 2), y: point.y, time: zone.clock(t, seconds), price: q }
       info = { ...(bucket ? reading(bucket) : { timeMs: t, bar: null, status: 'No data' }), pointerPrice: located ? undefined : q }
     }
     const selectX = detail ? tx((detail.startMs + detail.endMs) / 2) : -Infinity
@@ -153,13 +154,15 @@ export class Plot {
       ctx.fillRect(selectX - Math.min(16, selectedWidth) / 2, h - 3, Math.min(16, selectedWidth), 3)
     }
     ctx.font = font
-    const selectedTime = detail && selected ? clock(detail.startMs, detail.endMs - detail.startMs < 60_000) : ''
-    const guideTime = guide ? clock(guide.timeMs, seconds || guide.timeMs % 60_000 !== 0, guide.timeMs % 1000 !== 0) : ''
+    const selectedTime = detail && selected ? zone.clock(detail.startMs, detail.endMs - detail.startMs < 60_000) : ''
+    const guideTime = guide ? zone.clock(guide.timeMs, seconds || guide.timeMs % 60_000 !== 0, guide.timeMs % 1000 !== 0) : ''
     const timeWidth = Math.ceil(Math.max(...[seconds ? '00:00:00' : '00:00', selectedTime, guideTime]
       .map(label => ctx.measureText(label).width)) + 18)
     const minStep = (timeWidth + (w < 320 ? 12 : 22)) * view.spanMs / w
     const interval = timeSteps.find(ms => ms >= minStep && ms % tf === 0) ?? 30 * 86_400_000
-    const labelX = (x: number) => clamp(x, timeWidth / 2 + 2, w - timeWidth / 2 - 2)
+    // Only labels yield to a longer offset. Candle coordinates and gestures keep the full plot.
+    const timeRight = Math.min(w, this.picker.offsetLeft - 4)
+    const labelX = (x: number) => clamp(x, timeWidth / 2 + 2, timeRight - timeWidth / 2 - 2)
     const selX = labelX(selectX)
     const guideX = guide ? tx(guide.timeMs) : -Infinity
     const showGuide = !cross && guideX >= 0 && guideX <= w
@@ -171,19 +174,23 @@ export class Plot {
     // ticks on a phone. Reserve its timestamp until an inspection takes over.
     const quoteX = (this.quotes || seconds) && !cross && !showGuide && !selected && latest ? tx(latest.startMs + tf / 2) : -Infinity
     const showQuoteTime = quoteX >= 0 && quoteX < w
-    for (let t = Math.ceil((view.leftMs - tf / 2) / interval) * interval; t < view.leftMs + view.spanMs; t += interval) {
-      // Align UTC ticks with the same candle centers as the selected time and crosshair.
+    // Start the clock grid at the first actual candle opening on or after
+    // display midnight. A fractional offset can put midnight inside a candle.
+    const shift = Math.floor(zone.minutes * 60_000 / tf) * tf
+    const firstTick = Math.ceil((view.leftMs - tf / 2 + shift) / interval) * interval - shift
+    for (let t = firstTick; t < view.leftMs + view.spanMs; t += interval) {
       const x = tx(t + tf / 2)
       if (x < timeWidth / 2 || x > w - timeWidth / 2) continue
       line(ctx, x, 0, x, h, grid)
+      if (x > timeRight - timeWidth / 2) continue
       if (((cross || showGuide) && Math.abs(x - cursorX) < timeWidth) || (selected && Math.abs(x - selX) < timeWidth)
         || (showQuoteTime && Math.abs(x - labelX(quoteX)) < timeWidth)) continue
       ctx.fillStyle = axis
-      ctx.fillText(this.quotes && t % 86_400_000 === 0 ? dayLabel(t) : clock(t, seconds), x, bottomY)
+      const newDay = this.quotes && zone.dayNumber(t) !== zone.dayNumber(t - tf)
+      ctx.fillText(newDay ? zone.dayLabel(t) : zone.clock(t, seconds), x, bottomY)
     }
     ctx.fillStyle = axis
-    if (showQuoteTime && latest) ctx.fillText(clock(latest.startMs, seconds), labelX(quoteX), bottomY)
-    ctx.fillText('UTC', rightX, bottomY)
+    if (showQuoteTime && latest) ctx.fillText(zone.clock(latest.startMs, seconds), labelX(quoteX), bottomY)
     const step = priceStep(range, h, tick, 30)
     const first = Math.ceil(range.min / step)
     const count = Math.ceil((range.max - range.min) / step)

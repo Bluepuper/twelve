@@ -11,7 +11,7 @@ The browser layer owns Canvas 2D, text measurement, gestures, resize observation
 ## Consumer contract
 
 ```ts
-import type { RangeReason, RangeSummary } from 'which-came-first'
+import type { RangeReason, RangeSummary, UtcOffset } from 'which-came-first'
 
 type Bar = { open: number, high: number, low: number, close: number, volume: number }
 type Slot = { startMs: number } & (Bar | { empty: true } | { missing: true })
@@ -44,6 +44,8 @@ declare function init(host: HTMLElement, options: {
   onResync?(): void
   onDestroy?(): void
   quoteStream?: boolean
+  utcOffsetMinutes?: UtcOffset
+  onUtcOffsetChange?(offset: UtcOffset): void
 }): {
   setSeries(series: { symbol: string, baseMs: number, tickSize: number }): SeriesInput
   setRange(startMs: number, endMs: number): void
@@ -65,6 +67,12 @@ type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>> & {
 The live host calls `setSeries` with `BTC/USD`, a one-second base and a one-cent tick. `openQuotes` returns an idempotent disposer immediately and routes minute history, immediate quote prices, closed snapshots and later mutations to separate callbacks. The callbacks apply data through the handle for that connection. The host uses `onResync` to stop an obsolete connection before making a new one. [Quote host](../demo/quotes.js) · [Quote adapter](../demo/reference-feed.js)
 
 Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and both selections. Changing any of them clears data, draft, measurement, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithRange`, which extends `ChartWithMinutes`, and returns a `SeriesInput` with `setMinutes` and `setMinutePage`.
+
+## Display time zone
+
+`utcOffsetMinutes` sets the initial display zone and defaults to `0` (UTC). It accepts fixed integer offsets from −720 to 840 minutes or `'local'` for the device’s current UTC offset. The picker calls `onUtcOffsetChange(offset)` when the viewer chooses a zone. Use `formatTimestamp(utcMs, offset)` from the chart package to format a matching timestamp elsewhere in the host and `utcOffsetLabel(offset)` to get the corresponding label, such as `UTC+05:45`. The demo stores the selection in browser storage.
+
+Feed timestamps, candle alignment, viewport coordinates, measurements and pin bounds use UTC milliseconds. Changing the display zone updates the labels for those same instants.
 
 ## Candle intervals
 
@@ -95,7 +103,7 @@ The last-price marker uses the same source as the latest displayed minute. A liv
 
 In quote mode the chart distinguishes missing minutes from unobserved seconds. **Sparse quotes** marks a closed candle with minute prices and gaps in the underlying quote observations. Those observations remain partial for range calculations and inspection. A published minute with sparse overlapping observations has full minute prices. The chart reserves the amber underline for a priced candle missing whole minutes and stripes for a gap without prices.
 
-Historical and mixed candles support ordinary inspection, including UTC bounds, available prices, source, freshness and coverage. They cannot start a new level inspection or pin. A live pin saved before an overlap keeps its original time bounds, and both versions of its inspection use only observation slots. Only an advancing live frontier can close live candles or expire the pin through retention.
+Historical and mixed candles support ordinary inspection, including time bounds, available prices, source, freshness and coverage. They cannot start a new level inspection or pin. A live pin saved before an overlap keeps its original UTC bounds, and both versions of its inspection use only observation slots. Only an advancing live frontier can close live candles or expire the pin through retention.
 
 With a saved quote pin, the displayed candle and its underlying observations can change independently. A published minute can supply the range prices while the pin still reports an earlier set of received quotes. The inspector labels the pinned values and distinguishes the latest accepted change to those observations from a history refresh. A correction in the observations alone cannot alter the published OHLC or add quote counts to the range.
 

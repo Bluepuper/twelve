@@ -42,7 +42,7 @@ export function historyPager({ endpoint = '/twelve', origin = location.origin, r
       if (response.status === 429) {
         const seconds = Number(response.headers.get('Retry-After'))
         retryAt = Date.now() + (Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 60) * 1_000
-        notice('History rate limited until ' + new Date(retryAt).toISOString().slice(11, 19) + ' UTC.')
+        notice('', retryAt)
         return
       }
       if (!response.ok) throw new Error('History unavailable')

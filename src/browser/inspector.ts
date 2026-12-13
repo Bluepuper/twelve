@@ -1,7 +1,8 @@
 import type { Bar, Bucket, CandleChange, CandleSummary, Change, ChangeValue, ChartState, Detail, Evidence,
   Inspection, Slot } from '../core/index.js'
-import { button, clock, coverageNotes, duration, el, interval, pressed, price, setText, slotBar, volumeText } from './format.js'
+import { button, coverageNotes, duration, el, pressed, price, setText, slotBar, volumeText } from './format.js'
 import { drawStrip, rank, sides } from './strip.js'
+import type { ChartTime } from './time.js'
 
 const fields = ['open', 'high', 'low', 'close', 'volume'] as const
 const initialEvents = 100
@@ -9,12 +10,12 @@ const capitalize = (s: string) => s[0].toUpperCase() + s.slice(1)
 const sameBar = (a: Bar | null, b: Bar | null) => fields.every(key => a?.[key] === b?.[key])
 type Item = { time: number, kind: string, text: string, rank?: string, extra?: string }
 
-function outcome(order: Inspection, base: number, quotes: boolean) {
+function outcome(order: Inspection, base: number, quotes: boolean, zone: ChartTime) {
   const answer = quotes
     ? { upper: 'Upper seen first', lower: 'Lower seen first', neither: 'Neither level seen', unknown: 'Order unknown' }[order.first]
     : { upper: 'Upper first', lower: 'Lower first', neither: 'Neither level hit', unknown: 'Order unknown' }[order.first]
   const hit = order.first === 'upper' || order.first === 'lower' ? order[order.first] : null
-  const time = hit && typeof hit !== 'string' ? clock(hit.observedMs, true, base % 1000 !== 0) : ''
+  const time = hit && typeof hit !== 'string' ? zone.clock(hit.observedMs, true, base % 1000 !== 0) : ''
   return { answer, time }
 }
 
@@ -34,9 +35,9 @@ function describeChange(change: Change, tick: number, quotes: boolean): string {
   return difference(value(change.before), value(change.after), tick, quotes)
 }
 
-function latestText(change: CandleChange, parent: number, tick: number, quotes: boolean): string {
+function latestText(change: CandleChange, parent: number, tick: number, quotes: boolean, zone: ChartTime): string {
   const { before, after, parentBefore, parentAfter, startMs, durationMs, count, kind, via } = change
-  const when = clock(startMs, durationMs < 60_000, durationMs % 1000 !== 0) + ' UTC'
+  const when = zone.clock(startMs, durationMs < 60_000, durationMs % 1000 !== 0) + ' ' + zone.label
   const action = { correction: 'Correction', backfill: 'Backfill', 'source-change': 'Source change',
     'history-refresh': 'History refresh' }[kind]
   const source = { stream: 'Received via stream', history: 'History refresh', recovery: 'First seen during recovery' }[via]
@@ -45,14 +46,14 @@ function latestText(change: CandleChange, parent: number, tick: number, quotes: 
   const period = parent === 60_000 ? 'Minute' : duration(parent) + ' candle'
   const parentResult = change.parentUnchanged ? period + ' ' + unit + ' unchanged'
     : parent === durationMs ? '' : period + ' · ' + difference(parentBefore, parentAfter, tick, quotes)
-  return [change.beforePin && 'Before pinning', count > 1 && count + ' changes together · Earliest UTC interval',
+  return [change.beforePin && 'Before pinning', count > 1 && count + ' changes together · Earliest interval',
     action + ' at ' + when, difference(before, after, tick, quotes),
     parentResult, source !== action && source].filter(Boolean).join(' · ')
 }
 
-function items(detail: Detail, source: Evidence, base: number, tick: number, quotes: boolean): Item[] {
+function items(detail: Detail, source: Evidence, base: number, tick: number, quotes: boolean, zone: ChartTime): Item[] {
   const list: Item[] = []
-  const time = (t: number) => clock(t, true, base % 1000 !== 0)
+  const time = (t: number) => zone.clock(t, true, base % 1000 !== 0)
   for (const side of sides) {
     const hit = source.inspection[side]
     if (typeof hit === 'string') continue
@@ -133,6 +134,7 @@ export class Inspector {
   private ratio = 0
   private dirty = true
   private source: Evidence | null = null
+  private zone!: ChartTime
 
   constructor(root: HTMLElement, private state: ChartState, signal: AbortSignal, private request: () => void,
     private quotes = false) {
@@ -278,7 +280,7 @@ export class Inspector {
     const { inspection: order } = source
     const resolution = duration(base)
     const span = detail.endMs - detail.startMs
-    setText(this.title, clock(detail.startMs, span < 60_000) + ' UTC')
+    setText(this.title, this.zone.clock(detail.startMs, span < 60_000) + ' ' + this.zone.label)
     setText(this.interval, duration(span) + ' candle · ' + resolution + (span === base ? ' bar' : ' bars'))
     setText(this.pin, pinned ? 'Release candle' : 'Pin')
     this.pin.title = pinned ? 'Release this pin' : 'Save these levels and observations'
@@ -291,21 +293,21 @@ export class Inspector {
     this.summary.dataset.changed = String(changes.length > 0)
     if (seen && changes.length) {
       const unit = base === 1000 ? 'second' : 'bar'
-      const was = outcome(seen.inspection, base, this.quotes).answer
-      const now = outcome(detail.now.inspection, base, this.quotes).answer
+      const was = outcome(seen.inspection, base, this.quotes, this.zone).answer
+      const now = outcome(detail.now.inspection, base, this.quotes, this.zone).answer
       setText(this.summary, changes.length + ' changed ' + unit + (changes.length === 1 ? '' : 's') +
         (this.quotes ? ' · OHLC and quote count ' : ' · OHLCV ') +
         (sameBar(seen.bar, detail.now.bar) ? 'unchanged' : 'changed') +
         (was !== now ? ' · ' + was + ' → ' + now : ''))
     } else setText(this.summary, pinned ? 'No changes since pinning' : '')
-    const { answer, time } = outcome(order, base, this.quotes)
+    const { answer, time } = outcome(order, base, this.quotes, this.zone)
     this.answer.dataset.first = order.first
     setText(this.answer, answer)
-    setText(this.firstTime, time && time + ' UTC')
+    setText(this.firstTime, time && time + ' ' + this.zone.label)
     // Describe the other version at the same levels, including edits after pinning.
     let comparison = ''
     if (seen && changes.length) {
-      const other = outcome((this.asSeen ? detail.now : seen).inspection, base, this.quotes)
+      const other = outcome((this.asSeen ? detail.now : seen).inspection, base, this.quotes, this.zone)
       if (other.answer !== answer || other.time !== time) {
         comparison = (this.asSeen ? 'Now' : 'As seen') + ' · ' + other.answer + (other.time && ' at ' + other.time)
       }
@@ -327,7 +329,7 @@ export class Inspector {
     this.restore.hidden = !pinned || (upper === detail.originalUpper && lower === detail.originalLower)
     if (!this.detail || this.detail.startMs !== detail.startMs || this.detail.endMs !== detail.endMs ||
       this.displayedLevels?.upper !== upper || this.displayedLevels.lower !== lower) this.resetInputs()
-    this.listItems = items(detail, source, base, tick, this.quotes)
+    this.listItems = items(detail, source, base, tick, this.quotes, this.zone)
     this.renderEvents()
     this.strip.setAttribute('aria-label', resolution + (this.quotes ? ' received quotes. ' : ' source bars. ') + answer + '. ' +
       this.listItems.filter(item => item.rank).map(item => item.text).join('. '))
@@ -351,7 +353,7 @@ export class Inspector {
       btn.type = 'button'
       btn.className = 'wc-event wc-' + item.kind
       btn.dataset.eventMs = String(item.time)
-      btn.title = 'Focus on ' + clock(item.time, true) + ' UTC'
+      btn.title = 'Focus on ' + this.zone.clock(item.time, true, item.time % 1000 !== 0) + ' ' + this.zone.label
       pressed(btn, item.time === this.focusMs)
       if (item.rank) el(btn, 'b', '', item.rank)
       el(btn, 'span', '', item.text)
@@ -387,7 +389,7 @@ export class Inspector {
     const unit = !seconds ? 'minute' : base === 1000 ? 'second' : duration(base) + ' bar'
     const count = c.expected ? c.priced + ' of ' + c.expected + ' ' + unit + (c.expected === 1 ? '' : 's') + ' with prices' : ''
     setText(this.bounds, (hover ? 'Hover · ' : '') +
-      interval(startMs, endMs, this.quotes ? this.state.displayFrontierMs! : undefined))
+      this.zone.interval(startMs, endMs, this.quotes ? this.state.displayFrontierMs! : undefined))
     setText(this.coverage, [candle.forming ? 'Forming' : 'Closed', count, coverageNotes(c)].filter(Boolean).join(' · '))
     const fields = bar ? ['O', 'H', 'L', 'C'].map((key, i) =>
       key + ' ' + price([bar.open, bar.high, bar.low, bar.close][i], tick)).join('  ') : 'No prices'
@@ -401,12 +403,14 @@ export class Inspector {
     // independently. Ordinary live candles need just one change record.
     const separate = detail?.seen && (historical || change?.kind === 'source-change')
     const observed = separate && detail.observationChange
-    const describe = (value: CandleChange) => latestText(value, endMs - startMs, tick, this.quotes)
+    const describe = (value: CandleChange) => latestText(value, endMs - startMs, tick, this.quotes, this.zone)
     setText(this.displayChange, change ? (separate ? 'Chart prices · ' : '') + describe(change) : '')
     setText(this.observationChange, observed ? 'Pinned ' + evidence + ' · ' + describe(observed) : '')
   }
 
-  render(dpr: number, hoverMs?: number, history?: Bucket['history']): void {
+  render(dpr: number, zone: ChartTime, hoverMs?: number, history?: Bucket['history']): void {
+    const zoneChanged = this.zone !== zone
+    this.zone = zone
     const detail = this.state.detail
     const selected = this.state.candle
     const hover = hoverMs !== undefined && hoverMs !== selected?.startMs && !detail?.seen
@@ -450,7 +454,8 @@ export class Inspector {
       this.eventLimit = initialEvents
     }
     const source = this.asSeen && detail.seen ? detail.seen : detail.now
-    if (this.source !== source || detail !== this.detail || this.asSeen !== (this.seen.getAttribute('aria-pressed') === 'true')) {
+    if (zoneChanged || this.source !== source || detail !== this.detail ||
+      this.asSeen !== (this.seen.getAttribute('aria-pressed') === 'true')) {
       this.sheet.hidden = false
       this.prompt.hidden = true
       this.updateText(detail, source, base, tick)
@@ -465,10 +470,10 @@ export class Inspector {
     this.ratio = dpr
     this.dirty = false
     this.focus.hidden = this.focusMs === null
-    setText(this.focused, this.focusMs !== null ? 'Focused on ' + clock(this.focusMs, true, base % 1000 !== 0) + ' UTC' : '')
+    setText(this.focused, this.focusMs !== null ? 'Focused on ' + zone.clock(this.focusMs, true, base % 1000 !== 0) + ' ' + zone.label : '')
     setText(this.extra, this.listItems.find(item => item.time === this.focusMs && item.extra)?.extra ?? '')
     for (const btn of this.list.querySelectorAll<HTMLButtonElement>('[data-event-ms]')) pressed(btn, Number(btn.dataset.eventMs) === this.focusMs)
-    drawStrip(this.strip, dpr, detail, source, base, tick, this.focusMs)
+    drawStrip(this.strip, dpr, detail, source, base, tick, this.focusMs, zone)
   }
 
   dispose(): void {

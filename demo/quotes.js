@@ -1,6 +1,18 @@
-import { init } from '../dist/chart.js'
+import { formatTimestamp, init } from '../dist/chart.js'
 import { mountQuotePrice } from './quote-price.js'
 import { historyPager, QUOTES, streamConnection } from './reference-feed.js'
+
+const offsetKey = 'twelve.utcOffsetMinutes'
+
+function readUtcOffset() {
+  try {
+    const stored = localStorage.getItem(offsetKey)
+    if (stored === 'local') return stored
+    const offset = Number(stored)
+    if (String(offset) === stored && Number.isInteger(offset) && offset >= -720 && offset <= 840) return offset
+  } catch { /* Storage can be blocked. */ }
+  return 0
+}
 
 export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onStart, onUnavailable, messages }) {
   const element = id => document.getElementById(id)
@@ -8,6 +20,7 @@ export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onStart, on
   const notice = element('market-notice')
   const guide = element('guide')
   const retry = element('retry')
+  const display = { utcOffsetMinutes: readUtcOffset() }
   let loading
   let session
 
@@ -30,7 +43,7 @@ export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onStart, on
     status.dataset.state = 'loading'
     status.textContent = 'Connecting'
     notice.textContent = 'Checking live BTC/USD availability.'
-    session = mountQuotes(element, endpoint, messages)
+    session = mountQuotes(element, endpoint, messages, display)
 
     let configured
     try {
@@ -69,7 +82,7 @@ export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onStart, on
   return start
 }
 
-function mountLatestQuote(element, signal) {
+function mountLatestQuote(element, signal, display) {
   const showPrice = mountQuotePrice(element('quote-price'), signal)
   const time = element('quote-time')
   let providerMs = 0
@@ -79,14 +92,18 @@ function mountLatestQuote(element, signal) {
     time.textContent = ''
     time.removeAttribute('datetime')
   }, { once: true })
-  return ({ price: value, timestampMs }) => {
-    if (timestampMs >= providerMs) {
+  function refreshTime() {
+    if (providerMs) time.textContent = formatTimestamp(providerMs, display.utcOffsetMinutes)
+  }
+  return {
+    refreshTime,
+    update({ price, timestampMs }) {
+      if (timestampMs < providerMs) return
       providerMs = timestampMs
-      const stamp = new Date(timestampMs).toISOString()
-      showPrice(value)
-      time.dateTime = stamp
-      time.textContent = stamp.slice(0, 10) + ' · ' + stamp.slice(11, 19) + ' UTC'
-    }
+      showPrice(price)
+      time.dateTime = new Date(timestampMs).toISOString()
+      refreshTime()
+    },
   }
 }
 
@@ -98,11 +115,11 @@ const problems = {
   provider: 'The price feed is unavailable.',
 }
 
-function mountQuotes(element, endpoint, overrides) {
+function mountQuotes(element, endpoint, overrides, display) {
   const messages = { ...problems, ...overrides }
   const controls = new AbortController()
   const { signal } = controls
-  const updateQuote = mountLatestQuote(element, signal)
+  const latestQuote = mountLatestQuote(element, signal, display)
   const host = element('chart')
   const historyLoader = host.ownerDocument.createElement('div')
   historyLoader.className = 'history-loader'
@@ -123,6 +140,7 @@ function mountQuotes(element, endpoint, overrides) {
   let staleHistory = false
   let historyProblem = ''
   let pageNotice = ''
+  let pageRetryAt
   let exploring = false
   let subMinute = false
   let loadingEdge
@@ -134,9 +152,10 @@ function mountQuotes(element, endpoint, overrides) {
       if (edge) historyLoader.dataset.edge = edge
       else historyLoader.classList.remove('is-loading')
     },
-    notice(message) {
-      if (!exploring || message === pageNotice) return
+    notice(message, retryAt) {
+      if (!exploring || (message === pageNotice && retryAt === pageRetryAt)) return
       pageNotice = message
+      pageRetryAt = retryAt
       sync()
     },
   })
@@ -158,7 +177,9 @@ function mountQuotes(element, endpoint, overrides) {
       : subMinute && hasHistory ? 'Waiting for a live quote. Minute history has no second-by-second prices.'
       : hasHistory ? 'Showing closed minutes while we wait for a live quote.'
       : 'Waiting for the first BTC/USD quote from Twelve Data.'
-    notice.textContent = context + (offline || problem || stopped ? live : pageNotice || live)
+    const page = pageRetryAt === undefined ? pageNotice
+      : 'History rate limited until ' + formatTimestamp(pageRetryAt, display.utcOffsetMinutes) + '.'
+    notice.textContent = context + (offline || problem || stopped ? live : page || live)
   }
 
   const connection = streamConnection(QUOTES, {
@@ -184,7 +205,7 @@ function mountQuotes(element, endpoint, overrides) {
       sync()
     },
     quote(value) {
-      updateQuote(value)
+      latestQuote.update(value)
       if (!receiving) {
         receiving = true
         sync()
@@ -214,6 +235,13 @@ function mountQuotes(element, endpoint, overrides) {
   const chart = init(host, {
     timeframeMs: 60_000,
     quoteStream: true,
+    utcOffsetMinutes: display.utcOffsetMinutes,
+    onUtcOffsetChange(offset) {
+      display.utcOffsetMinutes = offset
+      try { localStorage.setItem(offsetKey, String(offset)) } catch { /* The current page still uses the selection. */ }
+      latestQuote.refreshTime()
+      if (pageRetryAt !== undefined) sync()
+    },
     async onHistoryEdge(beforeMs, edge) {
       if (offline || stopped || rejected || (!hasHistory && !historyProblem)) return
       exploring = true
@@ -229,6 +257,7 @@ function mountQuotes(element, endpoint, overrides) {
         subMinute = seconds
         exploring = false
         pageNotice = ''
+        pageRetryAt = undefined
         sync()
       }
       // The request can still be in flight after the user returns to live prices.

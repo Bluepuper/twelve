@@ -1,7 +1,8 @@
 import { priceRange, priceY } from '../core/index.js'
 import type { Detail, Evidence, Inspection } from '../core/index.js'
 import { badge, bold, candle, clamp, font, gapBand, line, palette, surface } from './canvas.js'
-import { clock, price, slotBar } from './format.js'
+import { price, slotBar } from './format.js'
+import type { ChartTime } from './time.js'
 
 export const sides = ['upper', 'lower'] as const
 export type Side = typeof sides[number]
@@ -16,13 +17,13 @@ export function rank(order: Inspection, side: Side): string {
  * horizontal domain. Both versions always contribute to the shared price scale.
  */
 export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail, source: Evidence,
-  base: number, tick: number, focus: number | null): void {
+  base: number, tick: number, focus: number | null, zone: ChartTime): void {
   const s = surface(canvas, dpr)
   if (!s) return
   const { width, height, ctx } = s
   const { slots, inspection } = source
   const fmt = (p: number) => price(p, tick)
-  const print = (t: number) => clock(t, true, base % 1000 !== 0)
+  const print = (t: number) => zone.clock(t, true, base % 1000 !== 0)
   const gutter = Math.max(58, ...[detail.lower, detail.upper].map(p => Math.ceil(ctx.measureText(fmt(p)).width + 13)))
   const w = Math.max(1, width - gutter)
   const high = Math.max(detail.upper, detail.now.bar?.high ?? -Infinity, detail.seen?.bar?.high ?? -Infinity)
@@ -39,8 +40,8 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
   const x = (t: number) => (t - start) / base * pitch + pitch / 2
   const end = start + count * base
   const changes = new Set(detail.changes.map(c => c.startMs))
-  const showMillis = base % 1000 !== 0
   const labelWidth = ctx.measureText(print(start)).width
+  const labelRight = Math.min(w, width - ctx.measureText(zone.label).width - 12)
   const labels = Math.max(1, Math.floor(w / (labelWidth + 16)))
   const step = [1, 2, 3, 5, 10, 15, 30, 60, 90, 120, 180, 300, 450, 900, 1200, 1800, 3600, 7200]
     .find(n => n >= count / labels) ?? count
@@ -48,8 +49,8 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
   for (let i = 0; i < count; i += step) {
     const t = start + i * base
     const px = x(t)
-    const label = clock(t, true, showMillis)
-    if (i > 0 && (px < labelWidth * 1.5 + 12 || px + labelWidth / 2 > w)) continue
+    const label = print(t)
+    if (i > 0 && (px < labelWidth * 1.5 + 12 || px + labelWidth / 2 > labelRight)) continue
     ctx.fillStyle = palette.axis
     const atEdge = i === 0 && px < labelWidth / 2
     ctx.textAlign = atEdge ? 'left' : 'center'
@@ -58,7 +59,7 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
   }
   ctx.textAlign = 'right'
   ctx.fillStyle = palette.axis
-  ctx.fillText('UTC', width - 3, height - 9)
+  ctx.fillText(zone.label, width - 3, height - 9)
   // Draw contiguous gaps as a single band. Keep both levels visible even if
   // almost the entire observed interval is missing from the quote stream.
   for (let i = first; i < first + count; i++) {

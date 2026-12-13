@@ -1,6 +1,8 @@
 import { ChartState, DURATIONS } from './core/index.js'
 import type { ChartWithRange, ChartOptions, Series, Status } from './core/index.js'
-import { button, clock, dayLabel, duration, earlierDay, el, precision, pressed, price, setText } from './browser/format.js'
+import { button, duration, el, precision, pressed, price, setText } from './browser/format.js'
+import { ChartTime } from './browser/time.js'
+import { timeZonePicker } from './browser/timezone.js'
 import { Plot, type Reading } from './browser/plot.js'
 import { Gestures } from './browser/gestures.js'
 import { Inspector } from './browser/inspector.js'
@@ -9,7 +11,8 @@ import { RangePanel } from './browser/range.js'
 export type { Bar, CandleChange, CandleSummary, ChangeValue, Chart, ChartOptions, ChartWithMinutes,
   ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, Hit, Input, Inspection, MinuteBar, MinuteHistory, MinutePage,
   Mutation, PageResult, PricePoint, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
-  VolumeSummary } from './core/index.js'
+  UtcOffset, VolumeSummary } from './core/index.js'
+export { formatTimestamp, utcOffsetLabel } from './browser/time.js'
 
 /** Mount one autonomous chart. The host owns transport and includes chart.css once. */
 export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
@@ -82,6 +85,8 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
   main.tabIndex = 0
   main.setAttribute('role', 'application')
   main.setAttribute('aria-label', 'Candlestick chart. Use arrows to explore, Enter to inspect, plus or minus to zoom, Page Up or Down to pan and End to go live.')
+  const picker = timeZonePicker(primary, options, signal, request)
+  const utc = new ChartTime()
   const keyboardReading = el(primary, 'div', 'wc-sr')
   keyboardReading.setAttribute('role', 'status')
   keyboardReading.setAttribute('aria-atomic', 'true')
@@ -94,7 +99,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     announce((both ? 'Pin and range' : item) + ' removed because ' + why)
   }
 
-  const plot = new Plot(main, quotes)
+  const plot = new Plot(main, picker.control, quotes)
   const inspector = new Inspector(root, state, signal, request, quotes)
   const gestures = new Gestures(plot, state, signal, request, select, announce)
   const ranges = new RangePanel(stage, toolbar, state, gestures, signal, clearRange, announce)
@@ -209,7 +214,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     }
   }
 
-  function updateReading(info: Reading | undefined, tick: number): void {
+  function updateReading(info: Reading | undefined, tick: number, zone: ChartTime): void {
     // Reserve the readout's rows while loading and when panned into a gap.
     // The canvas stays at the same position when the first prices arrive.
     reading.classList.toggle('wc-no-reading', !info)
@@ -217,8 +222,8 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
       setText(keyboardReading, '')
       return
     }
-    const date = quotes && earlierDay(info.timeMs, state.displayFrontierMs!) ? dayLabel(info.timeMs) + ' ' : ''
-    setText(time, date + clock(info.timeMs, (info.durationMs ?? state.timeframeMs) < 60_000) + ' UTC')
+    const date = quotes && zone.earlierDay(info.timeMs, state.displayFrontierMs!) ? zone.dayLabel(info.timeMs) + ' ' : ''
+    setText(time, date + zone.clock(info.timeMs, (info.durationMs ?? state.timeframeMs) < 60_000) + ' ' + zone.label)
     setText(quality, info.status)
     quality.classList.toggle('wc-neutral', quotes && info.status !== 'Incomplete' && info.status !== 'Stale history')
     const context = info.history ? [info.coverage, 'No second-level evidence'].filter(Boolean).join(' · ') : ''
@@ -240,6 +245,8 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
   function draw(): void {
     frame = null
     if (destroyed) return
+    const zone = picker.read()
+    if (destroyed) return // The host can unmount in onUtcOffsetChange.
     const startTime = win.performance.now()
     const bounds = host.getBoundingClientRect()
     if (bounds.width <= 0 || bounds.height <= 0) {
@@ -254,32 +261,32 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     const dpr = win.devicePixelRatio || 1
     // The selected locator belongs to the current summary. Refresh it before
     // painting so corrected or removed points never lag by a frame.
-    ranges.render()
+    ranges.render(zone)
     const rangeMode = gestures.rangeMode
     const previewMs = gestures.previewMs
     const guide = previewMs !== null ? { timeMs: previewMs } : ranges.location
-    const visible = plot.draw(state, dpr, rangeMode ? null : gestures.mark, gestures.active, guide)
+    const visible = plot.draw(state, dpr, zone, rangeMode ? null : gestures.mark, gestures.active, guide)
     if (!visible) return
     const following = state.viewport.following
     const liveState = statusFor(state.status.state)
     setText(symbol, series?.symbol ?? '—')
     if (rangeMode) {
       const step = state.rangeDraftMs === null ? 'First boundary' : 'Second boundary'
-      setText(keyboardReading, step + (previewMs === null ? '' : ', ' + clock(previewMs) + ' UTC') +
+      setText(keyboardReading, step + (previewMs === null ? '' : ', ' + zone.clock(previewMs) + ' ' + zone.label) +
         '. Arrows step one minute. Enter selects. Escape cancels.')
-    } else updateReading(visible.info, series?.tickSize ?? .01)
+    } else updateReading(visible.info, series?.tickSize ?? .01, zone)
     pressed(live, following)
     const candle = state.candle
     for (const [key, value] of Object.entries({
       timeframeMs: String(tf), following: String(following), pinned: String(!!detail?.seen),
-      minute: candle ? clock(candle.startMs, candle.endMs - candle.startMs < 60_000) : '', status: liveState,
+      minute: candle ? utc.clock(candle.startMs, candle.endMs - candle.startMs < 60_000) : '', status: liveState,
       range: String(!!state.range), rangeMode: String(rangeMode),
       rangeStartMs: String(state.range?.startMs ?? ''), rangeEndMs: String(state.range?.endMs ?? ''),
     })) {
       if (root.dataset[key] !== value) root.dataset[key] = value
     }
     const hovered = !rangeMode && gestures.mark && visible.info ? visible.info.timeMs : undefined
-    inspector.render(dpr, hovered, visible.info?.history)
+    inspector.render(dpr, zone, hovered, visible.info?.history)
     options.onDraw?.({
       ...visible.metrics, timeframeMs: tf, frontierMs: state.frontierMs, dpr, startTime, endTime: win.performance.now(),
     })

@@ -1,6 +1,7 @@
 import type { ChartState, PricePoint, RangeGap, RangeSummary } from '../core/index.js'
-import { button, clock, coverageNotes, duration, el, interval, pressed, price, setText, volumeText } from './format.js'
+import { button, coverageNotes, duration, el, pressed, price, setText, volumeText } from './format.js'
 import type { Gestures } from './gestures.js'
+import type { ChartTime } from './time.js'
 
 const percent = (ratio: number | null) => ratio === null ? 'Unavailable' :
   (ratio < 0 ? '−' : ratio > 0 ? '+' : '') + (100 * Math.abs(ratio)).toFixed(2) + '%'
@@ -34,13 +35,15 @@ export class RangePanel {
   private readonly sources: HTMLElement
   private readonly gaps: HTMLElement
   private current: RangeSummary | null = null
+  private zone!: ChartTime
+  private frontierDay?: number
   private readonly locations = new Map<HTMLButtonElement, Location>()
   private selected?: HTMLButtonElement
 
   constructor(stage: HTMLElement, toolbar: HTMLElement, private state: ChartState, private gestures: Gestures,
     signal: AbortSignal, clear: () => void, private announce: (message: string) => void) {
     const mode = this.mode = button(toolbar, 'range', 'Range')
-    mode.title = 'Choose two UTC boundaries on the chart'
+    mode.title = 'Choose two minute boundaries on the chart'
     mode.addEventListener('click', () => {
       this.resetLocation()
       this.announce('')
@@ -134,7 +137,7 @@ export class RangePanel {
     control.hidden = !point
     if (!point) return
     this.locations.set(control, { ...point, close: !fine })
-    const time = clock(point.timeMs, fine && point.timeMs % 60_000 !== 0, point.timeMs % 1000 !== 0)
+    const time = this.zone.clock(point.timeMs, fine && point.timeMs % 60_000 !== 0, point.timeMs % 1000 !== 0)
     const value = price(point.price, this.state.series!.tickSize)
     if (!control.firstChild) {
       el(control, 'span')
@@ -142,7 +145,7 @@ export class RangePanel {
     }
     setText(control.firstElementChild as HTMLElement, name + ' ' + time)
     setText(control.lastElementChild as HTMLElement, value)
-    control.title = 'Locate ' + name.toLowerCase() + ' at ' + time + ' UTC'
+    control.title = 'Locate ' + name.toLowerCase() + ' at ' + time + ' ' + this.zone.label
     pressed(control, this.selected === control)
   }
 
@@ -156,7 +159,7 @@ export class RangePanel {
       if (target !== cursor) this.gaps.insertBefore(target, cursor)
       cursor = target.nextElementSibling
       previous.delete(key)
-      setText(target, gapName[gap.kind] + ' · ' + interval(gap.startMs, gap.endMs))
+      setText(target, gapName[gap.kind] + ' · ' + this.zone.interval(gap.startMs, gap.endMs))
       target.disabled = gap.kind === 'expired'
       if (!target.disabled) this.locations.set(target, { timeMs: gap.startMs })
       pressed(target, this.selected === target)
@@ -168,8 +171,8 @@ export class RangePanel {
     const { startMs, endMs, coverage, drawdown, open, close, returnRatio } = summary
     const tick = this.state.series!.tickSize
     const value = (n: number | null) => n === null ? '–' : price(n, tick)
-    setText(this.time, interval(startMs, endMs, this.state.minuteFrontierMs!))
-    this.time.title = new Date(startMs).toISOString() + ' to ' + new Date(endMs).toISOString() + ' (exclusive)'
+    setText(this.time, this.zone.interval(startMs, endMs, this.state.minuteFrontierMs!))
+    this.time.title = this.zone.iso(startMs) + ' to ' + this.zone.iso(endMs) + ' (exclusive)'
     setText(this.result, percent(returnRatio))
     setText(this.drawdownLabel, drawdown?.observed ? 'Observed drawdown' : 'Drawdown')
     setText(this.decline, percent(drawdown?.ratio ?? null))
@@ -181,7 +184,7 @@ export class RangePanel {
     this.recovery.disabled = !recovered
     if (recovered) {
       this.locations.set(this.recovery, { timeMs: drawdown.recoveryMs!, close: true })
-      setText(this.recovery, 'Peak to recovery · ' + duration(drawdown.durationMs!) + ' at ' + clock(drawdown.recoveryMs!))
+      setText(this.recovery, 'Peak to recovery · ' + duration(drawdown.durationMs!) + ' at ' + this.zone.clock(drawdown.recoveryMs!))
     } else setText(this.recovery, drawdown?.recovery === 'unknown' ? 'Recovery unknown' : 'No recovery in range')
     pressed(this.recovery, this.selected === this.recovery)
     setText(this.coverage, coverage.priced + '/' + coverage.expected + ' minutes with prices')
@@ -194,17 +197,18 @@ export class RangePanel {
     this.showGaps(summary.gaps)
   }
 
-  render(): void {
+  render(zone: ChartTime): void {
     const { rangeMode, previewMs } = this.gestures
-    const { range, rangeDraftMs: first, series } = this.state
+    const { range, rangeDraftMs: first, series, minuteFrontierMs } = this.state
+    const frontierDay = minuteFrontierMs === null ? undefined : zone.dayNumber(minuteFrontierMs - 1)
     const disabled = !rangeMode && (!series || 60_000 % series.baseMs !== 0 || this.state.firstMs === null)
     if (this.mode.disabled !== disabled) this.mode.disabled = disabled
     pressed(this.mode, rangeMode)
     if (this.preview.hidden === rangeMode) this.preview.hidden = !rangeMode
-    if (rangeMode) setText(this.preview, (first === null ? 'First' : clock(first) + ' → Second') +
-      (previewMs === null ? ' boundary' : ' · ' + clock(previewMs) + ' UTC') + ' · ← → 1m · Enter to set · Esc to cancel')
+    if (rangeMode) setText(this.preview, (first === null ? 'First' : zone.clock(first) + ' → Second') +
+      (previewMs === null ? ' boundary' : ' · ' + zone.clock(previewMs) + ' ' + zone.label) + ' · ← → 1m · Enter to set · Esc to cancel')
     // Both a draft and pointer motion leave the accepted measurement alone.
-    if (range === this.current) {
+    if (range === this.current && zone === this.zone && frontierDay === this.frontierDay) {
       if (this.selected && !this.location) this.resetLocation()
       return
     }
@@ -212,6 +216,8 @@ export class RangePanel {
     const restore = this.summary.contains(active)
     this.locations.clear()
     if (!range || this.current?.startMs !== range.startMs || this.current.endMs !== range.endMs) this.resetLocation()
+    this.zone = zone
+    this.frontierDay = frontierDay
     this.current = range
     this.summary.hidden = !range
     this.guide.hidden = !!range

@@ -162,8 +162,13 @@ export type CandleSummary = {
   stale: boolean
   change: CandleChange | null
 }
+/** Fixed display offset in minutes east of UTC, or the device's current offset. */
+export type UtcOffset = number | 'local'
 export type ChartOptions = {
   timeframeMs: number
+  /** Display only. Defaults to UTC. Supply a whole number from -720 to 840 or 'local'. */
+  utcOffsetMinutes?: UtcOffset
+  onUtcOffsetChange?(offset: UtcOffset): void
   /** Volume counts received quotes. The browser chart reports live status as
    * unverified. A published minute supplies display prices when quote coverage
    * is incomplete. Inspections use only the observed slots. */
