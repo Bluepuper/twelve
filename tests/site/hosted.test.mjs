@@ -2,74 +2,187 @@ import assert from 'node:assert/strict'
 import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { chromium } from 'playwright'
-import { assertReplayRange } from '../acceptance/features.mjs'
-import { action, answer, assertLayout, assertVersion, button, pin } from '../acceptance/interactions.mjs'
+import { assertLayout, button } from '../acceptance/interactions.mjs'
+import { renderedCandles } from '../provider-ui/candles.mjs'
 
 const { outputDirectory, headers } = JSON.parse(await readFile('vercel.json', 'utf8'))
 const siteHeaders = Object.fromEntries(headers[0].headers.map(({ key, value }) => [key, value]))
 const assets = new Set(await readdir(outputDirectory, { recursive: true }))
-const origin = 'https://replay.test'
+const origin = 'https://twelve-sable.vercel.app'
+const endpoint = '/api/twelve'
+const minute = Date.parse('2025-05-01T10:42:00Z')
+const symbol = 'BTC/USD'
+const published = [94_100, 94_200, 94_050].map((open, index) => ({
+  startMs: minute - (3 - index) * 60_000,
+  open,
+  high: open + 120,
+  low: open - 120,
+  close: open + (index === 1 ? -80 : 80),
+}))
+const observed = [
+  { startMs: minute, open: 94_121.25, high: 94_123.45, low: 94_121.25, close: 94_123.45, volume: 2 },
+]
+const snapshot = {
+  type: 'snapshot',
+  data: { symbol, encoding: 'sparse-v1', epoch: 'relay', seq: 1, fromMs: minute,
+    closedBeforeMs: minute + 1000, missingCount: 0, observed },
+}
+
+async function hosted(t, options, config) {
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage(options)
+  page.setDefaultTimeout(4000)
+  const errors = []
+  const sockets = []
+  let socketRead = 0
+  let waiting
+  let checks = 0
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  // Serve the actual build with its deployment headers. Only the configuration
+  // response and same-origin WebSocket are supplied by the test.
+  await page.route('**/*', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const file = url.pathname.slice(1) || 'index.html'
+    if (url.origin === origin && request.method() === 'GET' && !url.search) {
+      if (url.pathname === endpoint) {
+        checks++
+        return route.fulfill({
+          contentType: 'application/json',
+          headers: { 'Cache-Control': 'no-store' },
+          ...config(),
+        })
+      }
+      if (assets.has(file)) return route.fulfill({ path: outputDirectory + '/' + file, headers: siteHeaders })
+    }
+    errors.push(request.url())
+    return route.abort()
+  })
+  await page.routeWebSocket('**/*', socket => {
+    if (socket.url() !== 'wss://' + new URL(origin).host + endpoint) {
+      errors.push(socket.url())
+      return socket.close()
+    }
+    socket.onMessage(() => errors.push('Unexpected outbound WebSocket message'))
+    sockets.push(message => socket.send(JSON.stringify(message)))
+    waiting?.()
+  })
+  return {
+    page, errors, sockets,
+    checks: () => checks,
+    async nextSocket() {
+      if (socketRead === sockets.length) await new Promise(resolve => { waiting = resolve })
+      waiting = undefined
+      return sockets[socketRead++]
+    },
+    click(name) { return options.hasTouch ? button(page, name).tap() : button(page, name).click() },
+  }
+}
+
+async function assertNoFallback(page) {
+  const body = page.locator('body')
+  assert.doesNotMatch(await body.textContent(), /synthetic|replay|setup:key|terminal|credential/i)
+  assert.equal(await body.locator('#setup, #scenario, form, a[href]').count(), 0)
+}
+
+test('only live site assets are published', () => {
+  for (const name of ['index.html', 'hosted.js', 'quotes.js', 'quote-price.js', 'dist/chart.js']) {
+    assert(assets.has(name), name)
+  }
+  for (const name of ['fixtures', 'server', 'main.js', 'host.js', 'hosted.html']) {
+    assert(!assets.has(name), name)
+  }
+})
 
 for (const [device, options] of Object.entries({
   desktop: { viewport: { width: 1280, height: 900 } },
   phone: { viewport: { width: 320, height: 800 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
 })) {
-  test('static replay and local-only provider instructions on ' + device, { timeout: 20_000 }, async t => {
-    const browser = await chromium.launch()
-    t.after(() => browser.close())
-    const page = await browser.newPage(options)
-    page.setDefaultTimeout(4500)
-    const errors = []
-    page.on('pageerror', error => errors.push(error.message))
-    page.on('console', message => errors.push(message.text()))
-    page.on('websocket', socket => errors.push(socket.url()))
-    // Serve the actual build with deployment headers, denying all network I/O.
-    await page.route('**/*', route => {
-      const request = route.request()
-      const url = new URL(request.url())
-      const file = url.pathname.slice(1) || 'index.html'
-      if (url.origin !== origin || request.method() !== 'GET' || !assets.has(file)) {
-        errors.push(request.url())
-        return route.abort()
-      }
-      return route.fulfill({ path: outputDirectory + '/' + file, headers: siteHeaders })
-    })
-    const activate = locator => options.hasTouch ? locator.tap() : locator.click()
-    const click = name => activate(button(page, name))
-    await page.goto(origin)
-    await answer(page, 'upper')
+  test('live configuration, quotes and history on ' + device, { timeout: 20_000 }, async t => {
+    let configured = false
+    const site = await hosted(t, options, () => ({ json: { twelveData: configured } }))
+    const { page, click } = site
+    const status = text => page.locator('#connection').filter({ hasText: text }).waitFor()
+    const notice = text => page.locator('#market-notice').filter({ hasText: text }).waitFor()
+    const quote = text => page.locator('#quote-price').filter({ hasText: text }).waitFor()
+    const canvas = page.locator('.wc-main')
+    await page.goto(origin + '/#replay')
+    await status(/^Unavailable$/)
+    await notice(/Live BTC\/USD quotes from Twelve Data are currently unavailable/)
+    await assertNoFallback(page)
     await assertLayout(page)
-    await click('50m range')
-    const details = action(page, 'range-details')
-    if (await details.getAttribute('aria-expanded') !== 'true') await activate(details)
-    const baseline = await assertReplayRange(page)
-    await click('Pin')
-    await pin(page)
-    if (options.hasTouch) {
-      await click('Disconnect')
-      await page.getByText('Offline', { exact: true }).waitFor()
-    }
-    await click('Revise 10:42:06')
-    if (options.hasTouch) {
-      await answer(page, 'upper')
-      await click('Reconnect')
-      await page.getByText('Partial history rejected. Full history restored.', { exact: true }).waitFor()
-      assert.match(await page.locator('.wc-latest').innerText(), /First seen during recovery/)
-    }
-    await assertVersion(page, false)
-    assert.equal(await assertReplayRange(page), baseline)
-    await click('As seen')
-    await assertVersion(page, true)
-    await click('Reset replay')
-    await page.locator('.wc-chart[data-pinned=false][data-range=false]').waitFor()
-    await answer(page, 'upper')
-    await click('Twelve Data')
-    await page.getByRole('heading', { name: 'Run Twelve Data locally' }).waitFor()
-    assert.equal(await button(page, 'Check connection').count(), 0)
-    assert.match(await page.locator('#setup-local a').getAttribute('href'), /#connect-twelve-data$/)
+    assert.deepEqual(site.sockets, [])
+    assert.equal(await page.locator('.wc-chart').count(), 0)
+    await quote(/^—$/)
+
+    configured = true
+    await click('Retry')
+    const send = await site.nextSocket()
+    assert.equal(site.checks(), 2)
+    send({ type: 'minutes', data: { symbol, stale: false, bars: published } })
+    await notice(/Showing closed minutes/)
+    await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.ok((await renderedCandles(canvas)).length >= published.length)
+    await quote(/^—$/)
+    send({ type: 'quote', price: 94_121.25, timestampMs: minute })
+    await quote('$94,121.25')
+    await status(/^Receiving$/)
+    send({ type: 'quote', price: 94_123.45, timestampMs: minute + 1000 })
+    send(snapshot)
+    await quote('$94,123.45')
+    await status(/^Streaming$/)
+    assert.equal(await page.locator('#quote-time').getAttribute('datetime'), '2025-05-01T10:42:01.000Z')
+    await page.locator('#quote-count').filter({ hasText: /^2 received$/ }).waitFor()
     await assertLayout(page)
-    await click('Synthetic replay')
-    await answer(page, 'upper')
-    assert.deepEqual(errors, [])
+
+    send({ type: 'history-error', code: 'rate-limit' })
+    await notice(/^Stale history\./)
+    await status(/^Streaming$/)
+    await click('Disconnect')
+    await status(/^Offline$/)
+    await quote('$94,123.45')
+    await assertLayout(page)
+    await click('Reconnect')
+    const reconnect = await site.nextSocket()
+    reconnect({ type: 'error', code: 'subscription' })
+    await status(/^Stopped$/)
+    await notice(/BTC\/USD streaming is unavailable/)
+    await assertNoFallback(page)
+    await quote('$94,123.45')
+
+    await click('Retry')
+    const recovery = await site.nextSocket()
+    recovery({ ...snapshot, data: { ...snapshot.data, fromMs: minute + 1000, closedBeforeMs: minute + 2000,
+      observed: [{ ...observed[0], startMs: minute + 1000 }] } })
+    await notice(/History rejected/)
+    await quote('$94,123.45')
+    await assertLayout(page)
+    await click('Start fresh')
+    await notice(/Waiting for the first BTC\/USD quote from Twelve Data/)
+    assert.equal(site.checks(), 3)
+    await quote(/^—$/)
+    await page.locator('.wc-main.wc-waiting').waitFor()
+    await assertNoFallback(page)
+    assert.deepEqual(site.errors, [])
   })
 }
+
+test('malformed configuration and a service failure keep the chart empty', { timeout: 15_000 }, async t => {
+  const responses = [{ json: { twelveData: 'true' } }, { status: 503, body: 'Unavailable' }]
+  const site = await hosted(t, {}, () => responses.shift())
+  const { page, click } = site
+  const status = page.locator('#connection').filter({ hasText: /^Unavailable$/ })
+  await page.goto(origin)
+  await status.waitFor()
+  await click('Retry')
+  await status.waitFor()
+  assert.equal(site.checks(), 2)
+  assert.equal(await page.locator('.wc-chart').count(), 0)
+  assert.deepEqual(site.sockets, [])
+  assert.equal(site.errors.length, 1)
+  assert.match(site.errors[0], /503/)
+  await assertNoFallback(page)
+})

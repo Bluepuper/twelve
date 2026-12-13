@@ -1,11 +1,10 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
+import { validKey } from './key-format.mjs'
+
+export { validKey }
 
 export const keyFile = new URL('../.env.local', import.meta.url)
-
-export function validKey(value) {
-  return typeof value === 'string' && /^[A-Za-z0-9._~+/-]{1,256}={0,2}$/.test(value)
-}
 
 // Only the demo and live test entry points call this. Importing the server
 // or running offline checks must never load a developer's credentials.

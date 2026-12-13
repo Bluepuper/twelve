@@ -83,7 +83,12 @@ const problems = {
   provider: 'The price feed is unavailable.',
 }
 
-export function mountQuotes(element) {
+export function mountQuotes(element, { endpoint, hosted = false } = {}) {
+  const messages = hosted ? {
+    ...problems,
+    unconfigured: 'Live quotes are unavailable.',
+    subscription: 'Subscription declined. BTC/USD streaming is unavailable.',
+  } : problems
   const controls = new AbortController()
   const { signal } = controls
   const update = activity(element, signal)
@@ -125,7 +130,7 @@ export function mountQuotes(element) {
   }
 
   const connection = streamConnection(QUOTES, {
-    feed: openQuotes,
+    feed: (series, options) => openQuotes(series, { ...options, endpoint }),
     setSeries: series => chart.setSeries(series),
     history(stale) {
       hasHistory = true
@@ -139,7 +144,7 @@ export function mountQuotes(element) {
       sync()
     },
     streamDown(reason) {
-      problem = problems[reason]
+      problem = messages[reason]
       sync()
     },
     quote(value) {
@@ -162,7 +167,7 @@ export function mountQuotes(element) {
     },
     failure(reason, terminal) {
       stopped = terminal
-      problem = problems[reason] ?? 'Connection interrupted.'
+      problem = messages[reason] ?? 'Connection interrupted.'
     },
     exhausted() {
       stopped = true

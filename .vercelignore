@@ -1,4 +1,4 @@
-# Only the chart, demo and synthetic replay are needed for the hosted build.
+# Upload only the live site's build inputs and its server-side relay.
 /*
 !/vercel.json
 !/package.json
@@ -6,10 +6,24 @@
 !/tsconfig.json
 !/src/
 !/demo/
-!/fixtures/
+/demo/*
+!/demo/hosted.html
+!/demo/hosted.js
+!/demo/demo.css
+!/demo/quotes.js
+!/demo/quote-price.js
+!/demo/reference-feed.js
 !/scripts/
 /scripts/*
 !/scripts/build-site.mjs
+!/api/
+/api/*
+!/api/twelve.mjs
 !/server/
 /server/*
-!/server/replay.mjs
+!/server/hosted.mjs
+!/server/key-format.mjs
+!/server/socket.mjs
+!/server/twelve.mjs
+!/server/observations.mjs
+!/server/history.mjs

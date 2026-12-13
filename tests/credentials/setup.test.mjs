@@ -14,8 +14,8 @@ const fake = 'fixture-fake-A123'
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'twelve-key-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
-  for (const name of ['server/credentials.mjs', 'scripts/configure-key.mjs']) {
-    mkdirSync(join(cwd, name.split('/')[0]))
+  for (const name of ['server/credentials.mjs', 'server/key-format.mjs', 'scripts/configure-key.mjs']) {
+    mkdirSync(join(cwd, name.split('/')[0]), { recursive: true })
     copyFileSync(new URL('../../' + name, import.meta.url), join(cwd, name))
   }
   // Exercise readline in a child with simulated terminal controls. Never

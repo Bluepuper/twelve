@@ -198,13 +198,6 @@ function mountReplay() {
 }
 
 const sources = [element('twelve'), element('replay')]
-if (!provider) {
-  element('setup-label').textContent = 'Local only'
-  element('setup-title').textContent = 'Run Twelve Data locally'
-  element('setup-message').textContent = 'Live quotes need a local server. Your API key stays on your computer.'
-  element('setup-local').hidden = false
-  element('setup-check').hidden = true
-}
 // A source hash selects a feed. Browsers also focus its matching button on
 // initial navigation, even if the user hasn't interacted with the page yet.
 window.addEventListener('load', () => {
@@ -238,7 +231,7 @@ async function navigate(event) {
   }
   disconnect.hidden = reconnect.hidden = retry.hidden = true
 
-  const configured = provider ? await provider.configured(signal) : false
+  const configured = await provider.configured(signal)
   if (signal.aborted) return
   preferred = element(configured === false ? 'replay' : 'twelve')
   active = requested ?? preferred
@@ -254,10 +247,6 @@ async function navigate(event) {
   document.title = 'Which came first? · ' + active.querySelector('span').textContent
   if (active.id === 'twelve' && !configured) {
     element('setup').hidden = false
-    if (!provider) {
-      status.textContent = 'Local only'
-      return
-    }
     const unavailable = configured === undefined
     status.dataset.state = unavailable ? 'stale' : 'loading'
     status.textContent = unavailable ? 'Unavailable' : 'Setup needed'

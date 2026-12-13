@@ -11,8 +11,8 @@ export function openFeed(series, {
 
 export const QUOTES = { symbol: 'BTC/USD', baseMs: 1000, tickSize: .01 }
 
-export function openQuotes(series, { origin = location.origin, ...options }) {
-  return subscribe(new URL('/twelve', origin), options, true)
+export function openQuotes(series, { origin = location.origin, endpoint = '/twelve', ...options }) {
+  return subscribe(new URL(endpoint, origin), options, true)
 }
 
 function expandSnapshot(data) {

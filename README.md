@@ -1,18 +1,18 @@
 # Which came first?
 
-Measure a move between two UTC times, then inspect the candles that explain it. In the replay, 50 minutes finish flat after a **1.79% drawdown**. A later correction reverses which level came first inside one candle. Every range statistic stays the same.
+Measure a BTC/USD move between two UTC times, then inspect the candles that explain it. The hosted chart shows Twelve Data prices. A separate local replay lets you repeat a correction and see how it changes the order of two price moves.
 
-[Open the hosted replay](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Watch the 60-second walkthrough](evidence/features/walkthrough.webm) · [Feature verification](evidence/features/README.md) · [BTC/USD history measurements](evidence/history/README.md)
+[Open the live BTC/USD chart](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Watch the 60-second replay](evidence/features/walkthrough.webm) · [Feature verification](evidence/features/README.md) · [BTC/USD history measurements](evidence/history/README.md)
 
 ![A pinned UTC range with the corrected 10:42 minute and the earlier upper hit alongside the lower hit seen now](evidence/features/browser/featuresMouse.png)
 
-## Hosted demo
+## Live chart on Vercel
 
-The Vercel site opens **Synthetic replay**. Choose **50m range**, select **10:42**, then choose **Pin** and **Revise 10:42:06**. Switch between **As seen** and **Now** to compare the two versions.
+The site requests recent closed minutes and streams BTC/USD quotes through `/api/twelve`. If the feed is unavailable, the page reports the problem and keeps any previously received data visible. Synthetic replay is available only in the local demo.
 
-The replay runs in your browser with a separate session in each tab. For live BTC/USD quotes, [connect Twelve Data locally](#connect-twelve-data). The hosted build needs no API key.
+Set `TWELVE_DATA_API_KEY` as a **Production** secret in the Vercel project's [environment variables](https://vercel.com/docs/environment-variables), then deploy. Redeploy after changing the key. The browser receives only a configuration flag and market updates. Never include the key in client code, a public environment variable or a URL.
 
-Vercel runs `npm run build:site` and serves `public/`. To preview the same build locally, run `npm ci`, then `npm run build:site` and serve `public/` from the root of a local web server.
+Vercel runs `npm run build:site` for the browser files in `public/` and deploys the Node.js function separately. Each warm function instance shares one upstream subscription across its viewers. A [WebSocket reconnect](https://vercel.com/docs/functions/websockets) can reach another instance with a different history. If the chart rejects a shorter history, **Start fresh** clears the previous chart and pins. Check the provider plan's connection and display limits before sharing a deployment.
 
 ## Run locally
 
@@ -76,7 +76,7 @@ Both versions of 10:42 open at 100.00, reach 101.40 and 98.60, and close at 100.
 
 Reset, select **50m range**, pin 10:42 and drag to an earlier time. Select **Disconnect**, wait for **Offline**, choose **Revise 10:42:06**, then **Reconnect**. The replay deliberately offers only its latest ten seconds on the first reconnect. Watch for the rejection and recovery notice. The short snapshot leaves both selections, the viewport and the earlier result intact. Full history reveals the change once, labeled **First seen during recovery**. The original evidence remains available under **As seen**. Use **Go live** to resume following.
 
-On the local server, a disconnected session normally expires after five minutes. If the session has expired or the server has restarted, the page keeps the stale view and offers **Reset** to start over. The hosted replay stays in the tab until you reload, reset or switch sources. Reset discards both selections.
+On the local server, a disconnected replay normally expires after five minutes. If the session has expired or the server has restarted, the page keeps the stale view and offers **Reset** to start over. Reset discards both selections.
 
 ## How to interpret the evidence
 
@@ -105,7 +105,7 @@ The original [plan](PLAN.md), [research](docs/research.md), [engine contract](do
 | `npm run test:credentials` | Check hidden input, permissions and overwrite protection with disposable test values. |
 | `npm run test:twelve` | Exercise the provider adapter with controlled local inputs. |
 | `npm test` | Run all of the above, including the build, without using an API key. |
-| `npm run test:site` | Build the hosted replay and test its controls and recovery in Chromium at desktop and phone widths. |
+| `npm run test:site` | Build the hosted chart and exercise it in Chromium at desktop and phone widths with controlled provider responses. |
 | `npm run test:live` | Require a real closed-second snapshot and a later advancing WebSocket update within 160 seconds. Uses the key and skips REST. |
 | `npm run test:live-browser` | Measure cold and warm history, first quotes and live closes in Chromium, then require a further live advance in both tabs. Uses the key and writes [local results](evidence/history/README.md). |
 

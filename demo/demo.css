@@ -26,6 +26,7 @@ body { margin: 0; }
   align-items: center;
   min-height: clamp(66px, 8.8vh, 86px);
 }
+.hosted .masthead .frame { grid-template-columns: 1fr auto; }
 .brand, .transport, .sources, .scenario, .jump, .minutes, .guide, .gestures, .caption, .coverage {
   display: flex;
   align-items: center;
