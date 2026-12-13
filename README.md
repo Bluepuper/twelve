@@ -2,7 +2,7 @@
 
 Measure a BTC/USD move between two UTC times, then inspect its candles. The chart combines published minute prices with quotes received from Twelve Data.
 
-[Open the BTC/USD chart](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Recorded live measurements](evidence/history/README.md)
+[Open the BTC/USD chart](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Design research](docs/research.md) · [Recorded live measurements](evidence/history/README.md)
 
 ## Connect Twelve Data
 
@@ -60,7 +60,7 @@ If a published candle arrives after you pin sparse quotes, the range uses the pu
 1. Choose **Range** and click or tap two UTC boundaries in either order. Both snap to whole minutes, including on a 15m chart. With the plot focused, use the arrow keys to step through minutes and Enter to set each boundary. Escape cancels a draft.
 2. Read return, drawdown and price coverage. Open range details and select an extreme, peak, trough, recovery or gap to locate it on the chart. Pan, zoom or switch timeframes to examine the same interval. **Go live** resumes following the latest prices.
 3. Hover, tap or use the arrow keys and Enter to inspect a candle or gap. Read its UTC bounds, OHLC, coverage and latest accepted change. A closed live candle with received observations also supports upper and lower levels for the first-hit comparison.
-4. Choose **Pin** to save that evidence. Use **As seen** and **Now** to compare it with the latest accepted observations at the same levels. **Release candle** and **Clear range** clear their respective selections independently.
+4. Choose **Pin** to save the observations and levels. Compare **As seen** and **Now** at the same levels. If you edit them, **Restore levels** brings back the pinned values. Use **Release candle** or **Clear range** to clear either selection independently.
 
 Drag to pan or pinch to zoom on touch screens. With the canvas focused, use `+` and `−` to zoom, Page Up or Page Down to pan and End to follow live prices.
 

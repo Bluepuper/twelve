@@ -6,7 +6,6 @@ import { marker } from './mobile.mjs'
 
 const rangeStart = FOCUS - 49 * MINUTE
 const rangeEnd = FOCUS + MINUTE
-const chart = page => page.locator('.wc-chart')
 const canvas = page => page.locator('.wc-main')
 const summary = page => page.locator('.wc-range-summary')
 const preview = page => page.locator('.wc-range-preview')

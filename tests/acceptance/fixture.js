@@ -4,7 +4,7 @@ import { init } from '../../dist/chart.js'
 import { createReplay } from '../fixtures/history.mjs'
 import { FOCUS, MINUTE, SECOND, SERIES, TIE, correction, minute } from '../fixtures/minutes.mjs'
 
-export const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
 
 // Observe the real Canvas calls on these two surfaces only. Retain one frame's
 // labels and marker geometry. No changes to chart code or production globals.
@@ -168,6 +168,5 @@ export async function mount(kind) {
       return read()
     },
     async replace() { chart.setSeries({ ...SERIES, symbol: 'NEXT' }); return read() },
-    destroy() { chart.destroy() },
   }
 }
