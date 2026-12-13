@@ -368,7 +368,9 @@ export class Inspector {
       if (this.quotes && base === 1000 && priced === 1 && bar) {
         note = bar.volume === 1 ? 'One quote recorded at ' + time + '.'
           : 'All ' + bar.volume + ' quotes share one timestamp, ' + time + '.'
-      } else if (source.inspection.provisionalOpen) note = 'Prices before ' + time + ' are unknown.'
+      } else if (source.inspection.provisionalOpen) {
+        note = firstMs === detail.startMs ? 'Recording began mid-minute.' : 'Prices before ' + time + ' are unknown.'
+      }
     }
     setText(row.coverage, coverage)
     setText(row.prices, prices)
@@ -482,7 +484,9 @@ export class Inspector {
     const total = overlap && this.quotes && source === 'history' ? 'No quote count in history'
       : volumeText(volume, seconds ? 0 : c.expected)
     setText(this.prices, recorded ? fields : fields + ' · ' + total)
-    setText(this.sourceText, [prices, candle.stale && 'Stale history', context].filter(Boolean).join(' · '))
+    const sourceLabel = this.state.receiptTime && !detail ? 'Quote arrival time at the relay' : prices
+    const start = candle.partialStart && 'Quotes started mid-minute. The open is provisional.'
+    setText(this.sourceText, [sourceLabel, start, candle.stale && 'Stale history', context].filter(Boolean).join(' · '))
 
     // The displayed price history and a previously pinned strip can change
     // independently. Ordinary live candles need just one change record.
@@ -493,7 +497,7 @@ export class Inspector {
     setText(this.observationChange, observed ? 'Pinned ' + evidence + ' · ' + describe(observed) : '')
   }
 
-  render(dpr: number, zone: ChartTime, hoverMs?: number, history?: Bucket['history']): void {
+  render(dpr: number, zone: ChartTime, hoverMs?: number, history?: Bucket['history'], partialStart = false): void {
     const zoneChanged = this.zone !== zone
     this.zone = zone
     const detail = this.state.detail
@@ -507,12 +511,18 @@ export class Inspector {
       const waiting = seconds && this.state.displayFrontierMs === null
       if (this.key) this.key.hidden = waiting
       if (this.missingMinutes) this.missingMinutes.hidden = seconds
-      if (waiting) {
+      this.hint.classList.toggle('wc-partial-start', partialStart)
+      if (partialStart) {
+        setText(this.hint, 'Partial start · Quotes began mid-minute.')
+      } else if (waiting) {
         setText(this.hint, this.state.minuteFrontierMs !== null
           ? 'Minute history has no second-level evidence. Choose 1m or longer to view it.'
           : 'Waiting for observed seconds.')
       } else if (this.recording) {
-        setText(this.hint, 'Select a candle to inspect its prices and coverage.')
+        setText(this.hint, this.state.receiptTime ? 'Select a candle to inspect quote arrivals.'
+          : 'Select a candle to inspect its prices and coverage.')
+      } else if (this.state.receiptTime) {
+        setText(this.hint, 'Select a candle to inspect quote arrivals. Choose 1m or longer to compare provider levels.')
       } else if (history) {
         setText(this.hint, 'Historical minutes have no second-level evidence.')
       } else if (this.quotes) {

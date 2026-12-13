@@ -89,6 +89,7 @@ function expandSnapshot(data) {
     const index = (startMs - fromMs) / second
     if (slots[index] || ![open, high, low, close].every(price => Number.isFinite(price) && price > 0)
       || low > Math.min(open, close) || high < Math.max(open, close)
+      || (bar.partialStart !== undefined && bar.partialStart !== true)
       || !Number.isSafeInteger(volume) || volume < 1) return
     slots[index] = bar
   }
@@ -159,10 +160,33 @@ function subscribe(url, {
       if (message?.type === 'quote') {
         // A quote is an immediate display value, never a closed slot, cursor,
         // heartbeat or reason to reset retries. Only a live snapshot can resume it.
-        const { price, timestampMs } = message
+        const { price, timestampMs, receivedMs, pending } = message
         if (!Number.isFinite(price) || price <= 0 || !Number.isSafeInteger(timestampMs)
-            || timestampMs <= 0 || timestampMs > 8.64e15) return fail()
-        quote?.({ price, timestampMs })
+            || timestampMs <= 0 || timestampMs > 8.64e15 || timestampMs % QUOTES.baseMs !== 0) return fail()
+        const preview = { price, timestampMs }
+        if (message.partialStart !== undefined) {
+          if (message.partialStart !== true) return fail()
+          preview.partialStart = true
+        }
+        if (receivedMs !== undefined) {
+          if (!Number.isSafeInteger(receivedMs) || receivedMs <= 0 || receivedMs > 8.64e15) return fail()
+          preview.receivedMs = receivedMs
+        }
+        if (message.cached !== undefined) {
+          if (message.cached !== true || receivedMs === undefined) return fail()
+          preview.cached = true
+        }
+        // A warm viewer can join halfway through the provider's open slot.
+        // Its aggregate is for the preview only. It has no arrival history.
+        if (pending !== undefined) {
+          if (!pending || typeof pending !== 'object' || Array.isArray(pending)) return fail()
+          const { startMs, open, high, low, close, volume } = pending
+          if (startMs !== timestampMs || close !== price || !Number.isSafeInteger(volume) || volume < 1
+            || ![open, high, low].every(n => Number.isFinite(n) && n > 0)
+            || low > Math.min(open, close) || high < Math.max(open, close)) return fail()
+          preview.pending = { startMs, open, high, low, close, volume }
+        }
+        quote?.(preview)
         return
       }
       if (!cursor) {
@@ -205,7 +229,11 @@ export function streamConnection(series, {
     dispose()
     const input = current = setSeries(series)
     dispose = feed(series, {
-      endpoint, delayMs, quote, historyError, streamDown,
+      endpoint, delayMs, historyError, streamDown,
+      quote(value) {
+        if (closed || current !== input || paused) return
+        quote?.(value)
+      },
       minutes(data) {
         if (closed || current !== input || paused) return
         if (input.setMinutes(data)) history?.(data.stale)

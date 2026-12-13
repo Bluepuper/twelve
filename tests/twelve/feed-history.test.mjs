@@ -61,6 +61,60 @@ test('refreshes, errors and late frames cannot change a live cursor or revive a 
   assert.deepEqual(log, ['stale', 'snapshot', 'rate-limit', 'fresh', 2])
 })
 
+test('quote previews preserve both clocks without advancing the provider cursor or heartbeat', t => {
+  const log = []
+  const { send } = transport(t, {
+    quote: value => log.push(value), disconnected: code => log.push(code), snapshot() {},
+  })
+  const stamp = cursor.closedBeforeMs
+  const quote = { timestampMs: stamp, price: 102 }
+  const pending = { startMs: stamp, open: 100, high: 103, low: 99, close: 102, volume: 4 }
+  send(snapshot)
+  send({ type: 'quote', ...quote })
+  t.mock.timers.tick(9500)
+  send({ type: 'quote', ...quote, receivedMs: stamp + 9420, cached: true, partialStart: true, pending: { ...pending, debug: 'ignore' } })
+  t.mock.timers.tick(500)
+  assert.deepEqual(log, [quote, { ...quote, receivedMs: stamp + 9420, cached: true, partialStart: true, pending }, 'timeout'])
+})
+
+test('malformed quote clocks and inconsistent preview prices cannot reach the display', async t => {
+  const timestampMs = cursor.closedBeforeMs
+  const quote = { type: 'quote', timestampMs, price: 100 }
+  const bar = { startMs: timestampMs, open: 99, high: 101, low: 98, close: 100, volume: 3 }
+  for (const change of [
+    { receivedMs: 5.5 }, { receivedMs: -1 }, { timestampMs: timestampMs + 1 },
+    { cached: true }, { cached: 1, receivedMs: timestampMs }, { partialStart: 'yes' },
+    { pending: null }, { pending: { ...bar, startMs: timestampMs - 1000 } },
+    { pending: { ...bar, close: 101 } }, { pending: { ...bar, volume: 0 } },
+    { pending: { ...bar, low: 101 } },
+  ]) await t.test(JSON.stringify(change), sub => {
+    let failures = 0
+    const { send } = transport(sub, { quote: () => assert.fail('Invalid preview'), disconnected: () => failures++ })
+    send({ ...quote, ...change })
+    send(quote)
+    assert.equal(failures, 1)
+  })
+})
+
+test('a disconnected or superseded socket cannot publish a preview into a new chart handle', () => {
+  const attempts = []
+  const log = []
+  const connection = streamConnection(QUOTES, {
+    setSeries: () => ({ disconnected() {} }), quote: value => log.push(value),
+    feed(series, handlers) { attempts.push(handlers); return () => {} },
+  })
+  connection.start()
+  attempts[0].quote('first')
+  connection.disconnect()
+  attempts[0].quote('paused')
+  connection.start()
+  attempts[0].quote('old')
+  attempts[1].quote('new')
+  connection.destroy()
+  attempts[1].quote('destroyed')
+  assert.deepEqual(log, ['first', 'new'])
+})
+
 test('only live acceptance resets backoff, invalid minutes do not reject live history', () => {
   let exhausted = 0
   const attempts = []

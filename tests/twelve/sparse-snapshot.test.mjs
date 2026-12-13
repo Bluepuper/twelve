@@ -23,7 +23,7 @@ function throughAdapter(t, snapshot, disconnected = () => assert.fail('Unexpecte
 
 test('compact wire snapshots preserve gaps and late observations in shuffled order', t => {
   const observations = createObservations()
-  for (const input of [quote(0), quote(240), quote(45, 98), quote(2, 101), quote(2, 102), quote(240, 200)]) {
+  for (const input of [{ ...quote(0), partialStart: true }, quote(240), quote(45, 98), quote(2, 101), quote(2, 102), quote(240, 200)]) {
     observations.push(input)
   }
   const wire = observations.snapshot({ compact: true })
@@ -35,6 +35,7 @@ test('compact wire snapshots preserve gaps and late observations in shuffled ord
   const received = []
   throughAdapter(t, snapshot => received.push(snapshot))('snapshot', wire)
   assert.deepEqual(received, [dense])
+  assert.equal(received[0].slots[0].partialStart, true)
   assert.deepEqual(received[0].slots[2], { startMs: at(2), open: 101, high: 102, low: 101, close: 102, volume: 2 })
 })
 
@@ -94,6 +95,7 @@ test('invalid or ambiguous compact data disconnects the handle before any snapsh
     ['explicit missing flag', { observed: [{ ...row, missing: true }] }],
     ['verified empty flag', { observed: [{ ...row, empty: true }] }],
     ['quote count zero', { observed: [{ ...row, volume: 0 }] }],
+    ['invalid partial start', { observed: [{ ...row, partialStart: 1 }] }],
     ['inverted OHLC', { observed: [{ ...row, high: 98 }] }],
   ]) await t.test(label, sub => {
     const statuses = []

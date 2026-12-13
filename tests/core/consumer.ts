@@ -1,6 +1,7 @@
 // Compile an actual consumer against the published package entry and declarations.
 import { init, type BreakoutAttempt, type BreakoutDirection, type BreakoutSummary, type Chart, type ChartWithBreakout,
-  type ChartWithMinutes, type ChartWithRange, type Input, type RangeSummary } from 'which-came-first'
+  type ChartWithMinutes, type ChartWithRange, type ChartWithQuotes, type Input, type Quote, type QuoteInput,
+  type RangeSummary, type SeriesInput } from 'which-came-first'
 
 const host = document.createElement('div')
 const chart = init(host, {
@@ -21,6 +22,9 @@ const minutesAccepted: boolean = input.setMinutes({ symbol: 'DEMO', stale: false
   { startMs: -60_000, open: 100, high: 100, low: 100, close: 100 },
 ] })
 const legacyInput: Input = { setHistory: input.setHistory, push: input.push, disconnected: input.disconnected }
+const legacySeriesInput: SeriesInput = {
+  ...legacyInput, setMinutes: input.setMinutes, setMinutePage: input.setMinutePage,
+}
 const legacyChart: Chart = { ...chart, setSeries: () => legacyInput }
 const existingChart: Chart = chart
 const withMinutes: ChartWithMinutes = chart
@@ -58,3 +62,15 @@ if (accepted) {
 }
 input.disconnected()
 chart.destroy()
+
+const quotes: ChartWithQuotes = init(host, {
+  timeframeMs: 1_000, quoteStream: true,
+  onDraw(metrics) {
+    if (metrics.receiptTime) host.dataset.basis = 'arrival'
+  },
+})
+const stream: QuoteInput = quotes.setSeries({ symbol: 'BTC/USD', baseMs: 1_000, tickSize: .01 })
+const preview: Quote = { timestampMs: 1000, price: 100, receivedMs: 1520 }
+const displayed: boolean = stream.previewQuote(preview)
+if (displayed) quotes.goLive()
+quotes.destroy()

@@ -14,16 +14,21 @@ The browser layer owns Canvas 2D, text measurement, gestures, resize observation
 import type { BreakoutDirection, BreakoutSummary, RangeReason, RangeSummary, UtcOffset } from 'which-came-first'
 
 type Bar = { open: number, high: number, low: number, close: number, volume: number }
-type Slot = { startMs: number } & (Bar | { empty: true } | { missing: true })
+type Slot = { startMs: number } & ((Bar & { partialStart?: true }) | { empty: true } | { missing: true })
 type Cursor = { symbol: string, epoch: string, seq: number, closedBeforeMs: number }
 type Snapshot = Cursor & { fromMs: number, slots: readonly Slot[] }
 type Mutation = Cursor & { slot: Slot }
+type Quote = {
+  timestampMs: number, price: number, receivedMs?: number, cached?: true, partialStart?: true,
+  pending?: Bar & { startMs: number }
+}
 type MinuteBar = { startMs: number } & Omit<Bar, 'volume'>
 type MinutePage = { symbol: string, bars: readonly MinuteBar[] }
 type MinuteHistory = MinutePage & { stale: boolean }
 type Input = {
   setHistory(snapshot: Snapshot): boolean
   setMinutes?(history: MinuteHistory): boolean
+  previewQuote?(quote: Quote): boolean
   push(event: Mutation): void
   disconnected(): void
 }
@@ -48,7 +53,7 @@ declare function init(host: HTMLElement, options: {
   utcOffsetMinutes?: UtcOffset
   onUtcOffsetChange?(offset: UtcOffset): void
 }): {
-  setSeries(series: { symbol: string, baseMs: number, tickSize: number }): SeriesInput
+  setSeries(series: { symbol: string, baseMs: number, tickSize: number }): QuoteInput
   setRange(startMs: number, endMs: number): void
   getRange(): RangeSummary | null
   clearRange(): void
@@ -66,11 +71,22 @@ declare function init(host: HTMLElement, options: {
 type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>> & {
   setMinutePage(beforeMs: number, page: MinutePage): 'loaded' | 'end' | 'rejected'
 }
+type QuoteInput = SeriesInput & Required<Pick<Input, 'previewQuote'>>
 ```
 
 The live host calls `setSeries` with `BTC/USD`, a one-second base and a one-cent tick. `openQuotes` returns an idempotent disposer immediately and routes minute history, immediate quote prices, closed snapshots and later mutations to separate callbacks. The callbacks apply data through the handle for that connection. The host uses `onResync` to stop an obsolete connection before making a new one. [Quote host](../demo/quotes.js) · [Quote adapter](../demo/reference-feed.js)
 
-Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and selections. Changing any of them clears data, draft, measurement, breakout analysis, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithBreakout`, which extends `ChartWithRange`. Its `setSeries` returns a `SeriesInput` with `setMinutes` and `setMinutePage`.
+Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and selections. Changing any of them clears data, draft, measurement, breakout analysis, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithQuotes`, which supports the existing `ChartWithBreakout` methods. Its `setSeries` returns a `QuoteInput` with `setMinutes`, `setMinutePage` and `previewQuote`.
+
+## Quote previews
+
+For a chart initialized with `quoteStream: true`, send `input.previewQuote({ timestampMs, price })` as soon as a quote arrives. Both timestamps are UTC milliseconds. The quote moves the right-axis marker and updates the forming candle, including before a snapshot. Prices at the same provider timestamp share a slot. The relay can supply `pending` on a warm join or reconnect. This is the complete open slot including the latest price, so it replaces the provisional OHLC and count for that slot.
+
+The preview returns false for an invalidated handle, a chart outside quote mode, an invalid price or a regressing timestamp. A preview cannot satisfy a heartbeat, advance the accepted cursor or change a range, breakout or pin. Once a snapshot or mutation closes a provider slot, the accepted bar replaces its preview. A published closed minute still owns its OHLC when provider observations are sparse.
+
+The demo also passes `receivedMs`, captured at the relay when the price arrives. On sub-minute charts this selects a separate display of actual arrivals. Each receipt contributes one price at its arrival time, even when `pending` contains many earlier prices. A missing second stays empty. The chart retains at most one day of arrivals. Check `onDraw.receiptTime` to label these charts. Arrival bars allow ordinary inspection only. Level comparisons, pins, range measurements and breakout results continue to use provider data. A host omitting `receivedMs` keeps provider time on every interval.
+
+Receipts survive reconnects to the same series. Set `cached: true` when replaying the relay's last quote, preserving its original `receivedMs`. A replay matching the most recent timestamp, arrival and price adds no extra receipt. Two new messages with the same values still count twice. If recovery fails before a snapshot is accepted, the chart restores the prior arrival history and the demo restores the previous quote. A fresh chart starts a new arrival history.
 
 ## Display time zone
 
@@ -84,7 +100,7 @@ Feed timestamps, candle alignment, viewport coordinates, measurements and pin bo
 
 | Candle widths | Price inputs |
 | --- | --- |
-| 1s, 5s, 10s, 15s, 30s | Retained observation slots from `setHistory` and `push` |
+| 1s, 5s, 10s, 15s, 30s | Recorded arrivals when `receivedMs` is supplied, otherwise provider observation slots and their preview |
 | 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h | Observations and, for minute-compatible series, published UTC minutes |
 
 For example, `chart.setTimeframe(5_000)` groups a one-second series into intervals such as [10:42:05, 10:42:10). The candle uses the five slots starting at :05 through :09. A correction at :10 belongs to the next candle. If a published minute overlaps those slots, the seconds chart still shows just the recorded observations. Its price marker and navigation follow the observation window. Panning here never requests older minute pages.
@@ -103,9 +119,17 @@ The core keeps minute bars separate from the rolling, time-indexed observation a
 - With `quoteStream: true`, a published closed minute supplies all four prices when the live stream covers only part of that minute. This also applies when the live frontier is still inside the published minute. Without a matching published candle, the chart shows the available observations.
 - By default, any live prices take precedence. A matching historical bar can supply prices when live prices are missing.
 
-The last-price marker uses the same source as the latest displayed minute. A live update invalidates only affected aggregates, including retention edges and new gaps. Historical trade volume is discarded. Published prices never fill missing observation slots or advance the live frontier.
+The last-price marker follows the current preview when available and otherwise uses the latest displayed close. A live update invalidates only affected aggregates, including retention edges and new gaps. Historical trade volume is discarded. Published prices never fill missing observation slots or advance the live frontier.
 
 In quote mode the chart distinguishes missing minutes from unobserved seconds. **Sparse quotes** marks a closed candle with minute prices and gaps in the underlying quote observations. Those observations remain partial for range calculations and inspection. A published minute with sparse overlapping observations has full minute prices. The chart reserves the amber underline for a priced candle missing whole minutes and stripes for a gap without prices.
+
+**Partial start** marks an opening price the relay could not observe. If the first current quote on a new upstream connection arrives after the opening second of a previously unseen UTC minute, the relay marks the first observation with `partialStart: true`. Joining an existing relay leaves the original observation unchanged. An amber diamond identifies the affected candle until the opening price is established. If the first observation was at `:25`, a late observation at `:00` can establish the open. If the provider already stamped the partial start at `:00`, the chart needs a published candle or complete coverage. The original quotes remain available for inspection.
+
+The Twelve Data relay checks for skipped UTC minutes between the end of cached or fetched history and the first quotes, and between successive live minutes. While quotes continue, it shares a history refresh across viewers after the request cooldown. If the gap persists, one further attempt can run after the two-minute publication allowance. A late quote or a published bar can supply the missing minute. The relay never shifts a quote to a neighboring minute or carries a close forward to fill a gap.
+
+The relay counts distinct provider seconds in each live minute. Repeated prices at the same timestamp count once for coverage. A partial start gets one early history check once the minute has closed on the server clock and a later provider minute has arrived. The first eligible quote after the shared request cooldown triggers the check. A concurrent history refresh covering the same minute can also supply the prices. An abandoned request leaves the check pending.
+
+If the early check fails or omits the minute, the observed prices stay visible and the minute remains eligible for ordinary sparse repair. A quote can trigger a shared batch once the two-minute publication window has passed, a later provider minute has arrived and at least three minutes have elapsed since the previous rolling-day request started. A successful batch retires the checked minutes even if the provider omits a bar. A failed batch can retry each affected minute once. Newer batches can still supply previously omitted prices.
 
 Historical and mixed candles support ordinary inspection, including time bounds, available prices, source, freshness and coverage. They cannot start a new level inspection or pin. A live pin saved before an overlap keeps its original UTC bounds, and both versions of its inspection use only observation slots. Only an advancing live frontier can close live candles or expire the pin through retention.
 
@@ -115,7 +139,7 @@ With a saved quote pin, the displayed candle and its underlying observations can
 
 The relay requests 1,441 one-minute UTC rows to allow for a forming candle or an overlapping page boundary. It keeps up to 1,440 distinct closed minutes per page. Requests go to a fixed endpoint with the key in the authorization header, reject redirects and enforce an eight-second deadline and a 512 KiB response limit. [History adapter](../server/history.mjs)
 
-A new viewer can receive cached prices immediately. The latest day has a two-minute publication allowance before cached prices show as stale. Refresh happens on viewer demand, with a one-minute cooldown extended to five minutes on a rate limit. The last departure closes the upstream socket and gives pending initial history a one-second grace period for reloads, with one early replacement per minute after cancellation. [Twelve Data publication delays](https://support.twelvedata.com/en/articles/5203307-data-delays)
+A new viewer can receive cached prices immediately. The latest day has a two-minute publication allowance before cached prices show as stale. Viewer requests and live repairs share a one-minute cooldown extended to five minutes on a rate limit. The last departure closes the upstream socket and gives pending initial history a one-second grace period for reloads, with one early replacement per minute after cancellation. [Twelve Data publication delays](https://support.twelvedata.com/en/articles/5203307-data-delays)
 
 ## Paging through history
 
@@ -153,7 +177,7 @@ The measurement is independent of the candle selection, displayed timeframe, fol
 | Field | Interpretation |
 | --- | --- |
 | `coverage` and `gaps` | Expected and priced minute counts, split by history and live price source. Partial closed minutes with prices count once. Missing, verified empty, partial, forming and expired runs retain their UTC boundaries. A forming price can appear in the ordinary inspector while the range waits for it to close. |
-| `open`, `close`, `returnRatio` | Use exactly the first minute’s open and last included minute’s close. Return is `close / open - 1`, a fraction. A missing or provisional endpoint, a forming endpoint or zero opening price suppresses return. Historical OHLC supplies its own endpoints. Missing slots before the first observation or after the last make the corresponding finer endpoint provisional. Interior gaps alone leave return available. |
+| `open`, `close`, `returnRatio` | Use exactly the first minute’s open and last included minute’s close. Return is `close / open - 1`, a fraction. A missing or provisional endpoint, a forming endpoint or zero opening price suppresses return. Historical OHLC supplies its own endpoints. A partial start makes the open provisional. Missing slots before the first observation or after the last make the corresponding finer endpoint provisional. Interior gaps alone leave return available. |
 | `high`, `low` | Observed extrema with the earliest matching UTC minute start or finer source slot. No assumed time within a history minute. |
 | `volume` and `stale` | A known total or observed subtotal, contributing minutes, partial flag and unit (`volume` or `quotes`). Verified empty minutes contribute zero. History OHLC and missing minutes contribute no known amount. A fully unknown value is `null`. Stale minute history is labeled independently of live transport status. |
 | `drawdown` | The most negative `trough / peak - 1` among known 1m closes with a positive preceding peak. Close timestamps are **exclusive minute ends**. Equal losses use the earliest peak, then earliest trough. Fewer than two usable closes or no positive preceding denominator gives `null`. A flat or rising series gives zero with no peak, trough or recovery interval. |

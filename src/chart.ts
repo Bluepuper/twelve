@@ -1,5 +1,5 @@
 import { ChartState, DURATIONS } from './core/index.js'
-import type { ChartWithBreakout, ChartOptions, Series, Status } from './core/index.js'
+import type { ChartWithQuotes, ChartOptions, Series, Status } from './core/index.js'
 import { button, duration, el, precision, pressed, price, setText } from './browser/format.js'
 import { ChartTime } from './browser/time.js'
 import { timeZonePicker } from './browser/timezone.js'
@@ -9,14 +9,14 @@ import { Inspector } from './browser/inspector.js'
 import { RangePanel } from './browser/range.js'
 
 export type { Bar, BreakoutAttempt, BreakoutDirection, BreakoutSummary, CandleChange, CandleSummary, ChangeValue,
-  Chart, ChartOptions, ChartWithBreakout, ChartWithMinutes,
+  Chart, ChartOptions, ChartWithBreakout, ChartWithMinutes, ChartWithQuotes,
   ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, Hit, Input, Inspection, MinuteBar, MinuteHistory, MinutePage,
-  Mutation, PageResult, PricePoint, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
+  Mutation, PageResult, PricePoint, Quote, QuoteInput, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
   UtcOffset, VolumeSummary } from './core/index.js'
 export { formatTimestamp, utcOffsetLabel } from './browser/time.js'
 
 /** Mount one autonomous chart. The host owns transport and includes chart.css once. */
-export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakout {
+export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes {
   const win = host.ownerDocument.defaultView!
   const controller = new win.AbortController()
   const { signal } = controller
@@ -57,15 +57,28 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakou
     b.addEventListener('click', () => setTimeframe(ms), { signal })
     return { b, ms }
   })
-  const more = el(frames, 'select', 'wc-timeframe-menu')
+  const menuHost = quotes ? el(frames, 'div', 'wc-timeframe-control') : frames
+  const more = el(menuHost, 'select', 'wc-timeframe-menu')
   more.setAttribute('aria-label', 'More timeframes')
-  const placeholder = el(more, 'option', '', 'More')
-  placeholder.value = ''
-  placeholder.disabled = placeholder.hidden = true
-  const extraPeriods = DURATIONS.filter(ms => !periods.some(period => period.ms === ms)).map(ms => {
-    const option = el(more, 'option', '', duration(ms))
-    option.value = String(ms)
-    return { option, ms }
+  const menuValue = quotes ? el(menuHost, 'span', 'wc-timeframe-value', 'More') : undefined
+  if (menuValue) menuValue.setAttribute('aria-hidden', 'true')
+  else {
+    const placeholder = el(more, 'option', '', 'More')
+    placeholder.value = ''
+    placeholder.disabled = placeholder.hidden = true
+  }
+  const groups = quotes ? [
+    { label: 'Historical + live', durations: DURATIONS.filter(ms => ms >= 60_000) },
+    { label: 'Live only', durations: DURATIONS.filter(ms => ms < 60_000) },
+  ] : [{ label: '', durations: DURATIONS.filter(ms => !periods.some(period => period.ms === ms)) }]
+  const menuPeriods = groups.flatMap(({ label, durations }) => {
+    const parent = label ? el(more, 'optgroup') : more
+    if (label) parent.setAttribute('label', label)
+    return durations.map(ms => {
+      const option = el(parent, 'option', '', duration(ms))
+      option.value = String(ms)
+      return { option, ms }
+    })
   })
   let renderedTimeframe: number | undefined
   let renderedBase: number | undefined
@@ -149,11 +162,15 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakou
       pressed(b, ms === tf)
       b.disabled = base !== undefined && ms % base !== 0
     }
-    for (const { option, ms } of extraPeriods) option.disabled = base !== undefined && ms % base !== 0
-    more.disabled = extraPeriods.every(({ option }) => option.disabled)
-    const active = extraPeriods.find(({ ms }) => ms === tf)
+    for (const { option, ms } of menuPeriods) option.disabled = base !== undefined && ms % base !== 0
+    more.disabled = menuPeriods.every(({ option }) => option.disabled)
+    const active = menuPeriods.find(({ ms }) => ms === tf)
     more.value = active?.option.value ?? ''
-    more.classList.toggle('wc-selected', !!active)
+    const extra = !!active && !periods.some(period => period.ms === tf)
+    if (menuValue) {
+      setText(menuValue, extra ? duration(tf) : 'More')
+      menuValue.classList.toggle('wc-selected', extra)
+    } else more.classList.toggle('wc-selected', extra)
   }
 
   function goLive(): void {
@@ -192,7 +209,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakou
       return
     }
     const b = state.bucket(start)
-    if (!b?.bar || b.history || b.state === 'forming') {
+    if (!b?.bar || b.history || b.state === 'forming' || state.receiptTime) {
       if (b) state.selectCandle(start)
       else state.clearSelection()
       announce(!b?.bar ? 'There are no observed prices here.' : '')
@@ -226,7 +243,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakou
     const date = quotes && zone.earlierDay(info.timeMs, state.displayFrontierMs!) ? zone.dayLabel(info.timeMs) + ' ' : ''
     setText(time, date + zone.clock(info.timeMs, (info.durationMs ?? state.timeframeMs) < 60_000) + ' ' + zone.label)
     setText(quality, info.status)
-    quality.classList.toggle('wc-neutral', quotes && info.status !== 'Incomplete' && info.status !== 'Stale history')
+    quality.classList.toggle('wc-neutral', quotes && !['Incomplete', 'Stale history', 'Partial start'].includes(info.status))
     const context = info.history ? [info.coverage, 'No second-level evidence'].filter(Boolean).join(' · ') : ''
     if (quality.title !== context) quality.title = context
     setText(pointerPrice, info.pointerPrice ? 'Pointer ' + info.pointerPrice : '')
@@ -287,9 +304,10 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakou
       if (root.dataset[key] !== value) root.dataset[key] = value
     }
     const hovered = !rangeMode && gestures.mark && visible.info ? visible.info.timeMs : undefined
-    inspector.render(dpr, zone, hovered, visible.info?.history)
+    inspector.render(dpr, zone, hovered, visible.info?.history, visible.partialStart)
     options.onDraw?.({
-      ...visible.metrics, timeframeMs: tf, frontierMs: state.frontierMs, dpr, startTime, endTime: win.performance.now(),
+      ...visible.metrics, timeframeMs: tf, frontierMs: state.frontierMs, receiptTime: state.receiptTime,
+      dpr, startTime, endTime: win.performance.now(),
     })
   }
 

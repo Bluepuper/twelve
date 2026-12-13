@@ -38,7 +38,9 @@ async function viewer(browser, origin, apiKey, name) {
   const page = await browser.newPage({ viewport })
   await page.addInitScript(markDraws)
   const stats = { bars: 0, quotes: 0, snapshots: 0, advances: 0, errors: 0, unsafe: 0 }
-  let frontier
+  const quoteMinutes = new Set()
+  const history = Promise.withResolvers()
+  let frontier, published, partialMinute
   page.on('console', () => stats.errors++)
   page.on('pageerror', () => stats.errors++)
   page.on('request', req => {
@@ -48,9 +50,18 @@ async function viewer(browser, origin, apiKey, name) {
     if (socket.url() !== origin.replace('http:', 'ws:') + '/twelve') stats.unsafe++
     socket.on('framereceived', ({ payload }) => {
       if (String(payload).includes(apiKey)) stats.unsafe++
-      const { type, data } = JSON.parse(payload)
-      if (type === 'minutes') stats.bars = data.bars.length
-      if (type === 'quote') stats.quotes++
+      const { type, data, timestampMs, partialStart } = JSON.parse(payload)
+      if (type === 'minutes') {
+        stats.bars = data.bars.length
+        published ??= new Set(data.bars.map(bar => bar.startMs / 60_000))
+        history.resolve()
+      }
+      if (type === 'quote') {
+        stats.quotes++
+        const minute = Math.floor(timestampMs / 60_000)
+        if (partialStart && !quoteMinutes.size) partialMinute = minute
+        quoteMinutes.add(minute)
+      }
       if (type === 'snapshot') {
         stats.snapshots++
         frontier = data.closedBeforeMs
@@ -64,14 +75,36 @@ async function viewer(browser, origin, apiKey, name) {
   })
   await page.goto(origin + '/demo/')
   const canvas = page.locator('.wc-main')
+  // A forming candle can now paint before REST responds. Require both a
+  // draw and an actual history frame before counting visible minute bars.
+  let timeout
+  try {
+    await Promise.race([history.promise, new Promise((_, reject) => { timeout = setTimeout(reject, 15_000) })])
+  } finally { clearTimeout(timeout) }
   await page.waitForFunction(() => performance.getEntriesByName('candles').length, null, { timeout: 15_000 })
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   const original = await canvas.elementHandle()
   const rect = await canvas.boundingBox()
   stats.visible = (await renderedCandles(canvas)).length
   assert.ok(stats.bars > 0 && stats.bars <= 1440 && stats.visible > 1)
   stats.requests = Object.fromEntries(Object.keys(before).map(k => [k, requests[k] - before[k]]))
   await assertLayout(page)
-  return { page, stats, async verify() {
+  // A whole gap permits two attempts. A mid-minute subscription can
+  // trigger one early refresh after a later provider minute arrives.
+  function repairBudget() {
+    let previous = Math.max(...published), gaps = 0
+    for (const minute of quoteMinutes) {
+      for (let t = previous + 1; t < minute; t++) {
+        if (published.has(t)) continue
+        gaps++
+        break
+      }
+      previous = minute
+    }
+    const partial = partialMinute !== undefined && !published.has(partialMinute) && previous > partialMinute
+    return 2 * gaps + (partial ? 1 : 0)
+  }
+  return { page, stats, repairBudget, async verify() {
     await page.waitForFunction(() => performance.getEntriesByName('liveClose').length, null, { timeout: 150_000 })
     assert.ok(await original.evaluate(el => el === document.querySelector('.wc-main')))
     assert.deepEqual(await canvas.boundingBox(), rect)
@@ -110,6 +143,7 @@ async function run() {
     })
     const cold = await viewer(browser, server.origin, apiKey, 'cold')
     const warm = await viewer(browser, server.origin, apiKey, 'warm')
+    assert.equal(cold.stats.requests.rest, 1)
     assert.equal(warm.stats.requests.rest, 0)
     assert.equal(warm.stats.bars, cold.stats.bars)
     stage = 'live progress'
@@ -130,7 +164,10 @@ async function run() {
     await page.setViewportSize({ width: 320, height: 800 })
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     await assertLayout(page)
-    assert.deepEqual(requests, { rest: 1, sockets: 1, subscriptions: 1 })
+    assert.equal(requests.sockets, 1)
+    assert.equal(requests.subscriptions, 1)
+    const possibleBatches = Math.floor((Date.now() - Date.parse(startedAt)) / 180_000)
+    assert.ok(requests.rest <= 1 + cold.repairBudget() + possibleBatches)
     assert.equal(cold.stats.errors + warm.stats.errors + cold.stats.unsafe + warm.stats.unsafe, 0)
     await cold.page.screenshot({ path: directory + '/desktop.png', fullPage: true })
     await page.screenshot({ path: directory + '/narrow.png', fullPage: true })

@@ -50,6 +50,7 @@ export class RangePanel {
     mode.addEventListener('click', () => {
       this.resetLocation()
       this.announce('')
+      if (state.receiptTime && !gestures.rangeMode) state.setTimeframe(60_000)
       gestures.setRangeMode(!gestures.rangeMode)
     }, { signal })
     this.preview = el(toolbar, 'div', 'wc-range-preview')
@@ -125,6 +126,7 @@ export class RangePanel {
   private needsMinutes(point: Location): boolean {
     const { timeframeMs, firstMs, displayFrontierMs } = this.state
     if (timeframeMs >= 60_000) return false
+    if (this.state.receiptTime) return true
     const t = point.timeMs - (point.close ? 1 : 0)
     if (firstMs === null || displayFrontierMs === null || t < firstMs || t >= displayFrontierMs) return true
     if (this.state.bucket(Math.floor(t / 60_000) * 60_000, 60_000)?.history) return true
@@ -211,7 +213,8 @@ export class RangePanel {
     const { rangeMode, previewMs } = this.gestures
     const { range, rangeDraftMs: first, series, minuteFrontierMs } = this.state
     const frontierDay = minuteFrontierMs === null ? undefined : zone.dayNumber(minuteFrontierMs - 1)
-    const disabled = !rangeMode && (!series || 60_000 % series.baseMs !== 0 || this.state.firstMs === null)
+    const disabled = !rangeMode && (!series || 60_000 % series.baseMs !== 0 || this.state.firstMs === null
+      || this.state.minuteFirstMs === null)
     if (this.mode.disabled !== disabled) this.mode.disabled = disabled
     pressed(this.mode, rangeMode)
     if (this.preview.hidden === rangeMode) this.preview.hidden = !rangeMode

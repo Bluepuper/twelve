@@ -1,4 +1,5 @@
 import { ticks, type Data } from './data.js'
+import type { QuotePreview } from './quote-preview.js'
 import type {
   Bucket, CandleChange, CandleSummary, Coverage, Drawdown, PricePoint, RangeGap, RangeSummary, VolumeSummary,
 } from './types.js'
@@ -20,16 +21,19 @@ function counts(expected: number): Coverage {
 
 /** Candle reads visit at most 240 cached minutes. Only a fixed measurement
  * requests the extra pass over endpoint evidence, and excludes forming prices. */
-function summarize(data: Data, start: number, end: number, quotes: boolean, earliest: number, visit?: Visit) {
+function summarize(data: Data, start: number, end: number, quotes: boolean, earliest: number, visit?: Visit,
+  preview?: QuotePreview) {
   const expected = MINUTE % data.series.baseMs === 0 ? (end - start) / MINUTE : 0
   const coverage = counts(expected)
   const volume: VolumeSummary = { unit: quotes ? 'quotes' : 'volume', value: null, minutes: 0, partial: false }
-  const frontier = data.displayFrontierMs!
-  const first = data.displayFirstMs!
+  // Ordinary inspection can see an unpriced gap before a pending quote.
+  // A measurement never receives the preview and uses accepted data only.
+  const frontier = Math.max(data.displayFrontierMs ?? -Infinity, preview?.last(MINUTE) ?? -Infinity)
+  const first = data.displayFirstMs ?? -Infinity
   const origin = data.liveOriginMs
   let stale = false
   for (let t = start; expected && t < end; t += MINUTE) {
-    const minute = data.bucket(t, MINUTE)
+    const minute = (preview ?? data).bucket(t, MINUTE)
     const forming = t + MINUTE > frontier || minute?.state === 'forming'
     const bar = minute?.bar
     const history = !!minute?.history
@@ -68,13 +72,20 @@ function summarize(data: Data, start: number, end: number, quotes: boolean, earl
 
 // Seconds are inspected in units of the actual observation resolution. No
 // part of a published minute can establish a price or close a pending slot.
-function summarizeSlots(data: Data, bucket: Bucket, endMs: number, quotes: boolean) {
+function summarizeSlots(data: Data, bucket: Bucket, endMs: number, quotes: boolean, preview?: QuotePreview) {
   const { baseMs } = data.series
   const coverage = counts((endMs - bucket.startMs) / baseMs)
+  const receipts = preview?.receiptTime
+  const frontier = receipts ? preview.last(baseMs)!
+    : Math.max(data.cursor?.closedBeforeMs ?? -Infinity, preview?.last(baseMs) ?? -Infinity)
   for (let t = bucket.startMs; t < endMs; t += baseMs) {
-    const slot = data.read(t)
-    if (t >= data.cursor!.closedBeforeMs) coverage.forming++
-    else if (!slot && t >= data.liveOriginMs!) coverage.expired++
+    const slot = receipts ? null : data.read(t)
+    const pending = preview?.hasSlot(t)
+    const forming = t + baseMs > frontier || (!receipts && pending)
+    if (forming) coverage.forming++
+    if (pending) coverage.priced++
+    else if (forming) continue
+    else if (!receipts && !slot && data.liveOriginMs !== null && t >= data.liveOriginMs && t < data.firstMs!) coverage.expired++
     else if (!slot || 'missing' in slot) coverage.missing++
     else if ('empty' in slot) coverage.empty++
     else coverage.priced++
@@ -83,28 +94,30 @@ function summarizeSlots(data: Data, bucket: Bucket, endMs: number, quotes: boole
   const volume: VolumeSummary = {
     unit: quotes ? 'quotes' : 'volume', minutes: 0,
     value: bucket.bar?.volume ?? (coverage.empty ? 0 : null),
-    partial: coverage.priced + coverage.empty < coverage.expected,
+    partial: coverage.forming > 0 || coverage.priced + coverage.empty < coverage.expected,
   }
   return { coverage, volume, stale: false }
 }
 
 export function readCandle(data: Data, startMs: number, duration: number, quotes: boolean, earliest: number,
-  change: CandleChange | null): CandleSummary | null {
-  const bucket = data.bucket(startMs, duration)
+  change: CandleChange | null, preview?: QuotePreview): CandleSummary | null {
+  const bucket = (preview ?? data).bucket(startMs, duration)
   if (!bucket) return null
   const endMs = startMs + duration
-  const { coverage, volume, stale } = duration < MINUTE ? summarizeSlots(data, bucket, endMs, quotes)
-    : summarize(data, startMs, endMs, quotes, earliest)
+  const { coverage, volume, stale } = duration < MINUTE ? summarizeSlots(data, bucket, endMs, quotes, preview)
+    : summarize(data, startMs, endMs, quotes, earliest, undefined, preview)
   if (!coverage.expected) {
     // A coarse source cannot establish which individual minutes have prices.
     volume.value = bucket.bar?.volume ?? (bucket.state === 'complete' ? 0 : null)
     volume.partial = bucket.state !== 'complete'
   }
-  return {
+  const candle: CandleSummary = {
     startMs, endMs, bar: bucket.bar && { ...bucket.bar }, forming: bucket.state === 'forming' || coverage.forming > 0,
     source: bucket.history === 'only' ? 'history' : bucket.history === 'mixed' ? 'mixed' : bucket.bar ? 'live' : 'none',
     coverage, volume, stale, change,
   }
+  if (bucket.partialStart) candle.partialStart = true
+  return candle
 }
 
 // Stop on the first price or unavailable slot. Verified empties can precede
@@ -112,6 +125,7 @@ export function readCandle(data: Data, startMs: number, duration: number, quotes
 export function endpoint(data: Data, minute: Bucket, open: boolean): number | null {
   const value = open ? minute.bar!.open : minute.bar!.close
   if (minute.history || minute.state === 'complete') return value
+  if (open && minute.partialStart) return null
   const { baseMs } = data.series
   const start = minute.startMs
   for (let offset = 0; offset < MINUTE; offset += baseMs) {

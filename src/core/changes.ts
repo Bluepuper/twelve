@@ -14,6 +14,7 @@ type Before = {
 type Difference = Pick<CandleChange, 'startMs' | 'durationMs' | 'before' | 'after' | 'kind'>
 
 function equivalent(old: Slot, raw: Slot, tickSize: number): boolean {
+  if ('open' in old && 'open' in raw && old.partialStart !== raw.partialStart) return false
   if (sameSlot(old, raw)) return true
   // Input may use a decimal or the computed tick product for the same price.
   return 'open' in old && 'open' in raw && old.volume === raw.volume
@@ -89,7 +90,7 @@ export function captureSnapshot(data: Data, snapshot: Snapshot): Before | null {
 function value(slot: Slot): ChangeValue {
   if ('empty' in slot) return 'empty'
   if ('missing' in slot) return 'missing'
-  const { startMs, ...bar } = slot
+  const { startMs, partialStart, ...bar } = slot
   return bar
 }
 

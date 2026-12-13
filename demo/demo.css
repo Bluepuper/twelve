@@ -129,6 +129,7 @@ h1 strong { font-weight: 650; }
 .market-info { display: grid; gap: 4px; padding-inline-start: clamp(18px, 3vw, 40px); border-inline-start: 1px solid #d9e0eb; }
 .coverage { gap: 6px; color: #935908; font-weight: 650; font-size: 13px; }
 #market-notice { max-width: 52ch; font-size: 13px; text-wrap: pretty; }
+.coverage:has([data-live-only]) { color: #284976; }
 
 /* Reserve the toolbar while the chart modules download. */
 #chart-preview .wc-symbol { display: flex; align-items: center; min-height: 34px; }

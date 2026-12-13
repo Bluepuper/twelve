@@ -4,6 +4,7 @@ const MINUTE = 60_000
 const MINUTES = 1440
 const MAX_BYTES = 512 * 1024
 const PUBLICATION_MS = 2 * MINUTE
+const SPARSE_BATCH_MS = 3 * MINUTE
 const PAGE_TTL = 5 * MINUTE
 const ENDPOINT = 'https://api.twelvedata.com/time_series?' + new URLSearchParams({
   symbol: SYMBOL, interval: '1min', timezone: 'UTC', outputsize: String(MINUTES + 1),
@@ -219,14 +220,64 @@ export function createHistoryPages({ apiKey, fetchHistory, now = Date.now, timeo
   }
 }
 
-// Cache closed minutes independently of the live observation epoch. This
-// request runs on viewer demand only, with one shared cache and one flight.
+// Cache closed minutes independently of the live observation epoch. Joins
+// and live repairs share one cache, request and cooldown.
 export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) {
   const peers = new Set()
+  const missing = new Set()
+  const sparse = new Map()
+  const partialStarts = new Set()
   let bars = []
-  let flight, abandon, error
+  let flight, abandon, error, firstQuote, liveMinute
   let nextRequest = -Infinity
+  let retryAt = -Infinity
   let replaceAfter = -Infinity
+  let nextBatch = -Infinity
+  let attemptedBefore = -Infinity
+  let checkedBefore = -Infinity
+
+  // Bound even multi-day outages to one window. A late observation or
+  // published bar can fill any candidate for the faster whole-gap repair.
+  function gap(from, end, time) {
+    const cutoff = oldestStart(Math.max(time, end))
+    const start = Math.max(from, cutoff)
+    if (start >= end) return
+    for (const minute of missing) if (minute < cutoff) missing.delete(minute)
+    const before = missing.size
+    for (let minute = start; minute < end; minute += MINUTE) missing.add(minute)
+    // A history response can contain newer rows on both sides of a hole.
+    for (const bar of bars) missing.delete(bar.startMs)
+    if (missing.size > before) retryAt = -Infinity
+  }
+
+  function discardSparse(before) {
+    checkedBefore = Math.max(checkedBefore, before)
+    for (const minute of sparse.keys()) if (minute < checkedBefore) sparse.delete(minute)
+    for (const minute of partialStarts) if (minute < checkedBefore) partialStarts.delete(minute)
+  }
+
+  function repair(time) {
+    if (!peers.size || flight || time < nextRequest) return
+    if (missing.size && time >= retryAt) {
+      const latest = Math.max(...missing)
+      if (latest < oldestStart(time)) missing.clear()
+      else if (latest < closedBefore(time)) return start(time, { repairThrough: latest })
+    }
+    // A known mid-minute join gets one early look for its published open.
+    // Both clocks must cross the boundary. Ordinary sparse minutes still batch.
+    for (const minute of partialStarts) {
+      if (minute < liveMinute && minute < closedBefore(time)) return start(time)
+    }
+    // Only a newer provider minute can close a sparse one. Give REST time
+    // to publish it and batch the whole tail, including minute-stamped feeds.
+    if (!sparse.size || time < nextBatch) return
+    const before = Math.min(liveMinute, closedBefore(time - PUBLICATION_MS))
+    for (const minute of sparse.keys()) {
+      if (minute >= before) continue
+      if (minute < oldestStart(time) || bars.some(bar => bar.startMs === minute)) sparse.delete(minute)
+      else return start(time, { sparseBefore: before })
+    }
+  }
 
   function cached(time) {
     const first = oldestStart(time)
@@ -237,7 +288,8 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
     return { type: 'minutes', data: { symbol: SYMBOL, bars, stale: bars.at(-1).startMs < expected } }
   }
 
-  function start(time) {
+  function start(time, { repairThrough, sparseBefore } = {}) {
+    const eligibleBefore = Math.min(liveMinute ?? -Infinity, closedBefore(time))
     const current = startRequest(fetchHistory, apiKey, timeoutMs, time)
     flight = current
     nextRequest = time + MINUTE
@@ -246,11 +298,32 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
       flight = undefined
       clearTimeout(abandon)
       if (!result) return
+      // A shared request for another reason also checks every eligible
+      // start. Keep unresolved minutes in the ordinary sparse retry path.
+      for (const minute of partialStarts) if (minute < eligibleBefore) partialStarts.delete(minute)
+      nextBatch = time + SPARSE_BATCH_MS
+      if (sparseBefore !== undefined) {
+        // A valid omission can be a real gap. Allow one more batch for a
+        // failed request, without restarting old work on a late correction.
+        discardSparse(Array.isArray(result) ? sparseBefore : attemptedBefore)
+        attemptedBefore = sparseBefore
+      }
+      // Charge only a settled repair. An abandoned request can be replaced,
+      // and a newer gap observed in flight still deserves its own attempt.
+      if (repairThrough !== undefined && Math.max(...missing) <= repairThrough) {
+        retryAt = repairThrough + MINUTE + PUBLICATION_MS
+        if (time >= retryAt) missing.clear()
+      }
       const at = now()
       if (Array.isArray(result)) {
         // Retain previously fetched minutes if a refresh omits them.
         const union = new Map(bars.map(bar => [bar.startMs, bar]))
-        for (const bar of result) union.set(bar.startMs, bar)
+        for (const bar of result) {
+          union.set(bar.startMs, bar)
+          missing.delete(bar.startMs)
+          sparse.delete(bar.startMs)
+          partialStarts.delete(bar.startMs)
+        }
         bars = [...union.values()].sort((a, b) => a.startMs - b.startMs)
         error = undefined
       } else {
@@ -259,10 +332,39 @@ export function createHistory({ apiKey, fetchHistory, now, timeoutMs, idleMs }) 
       }
       const message = Array.isArray(result) ? cached(at) : error
       if (message) for (const peer of peers) peer.send(message)
+      if (firstQuote !== undefined && bars.length) {
+        gap(bars.at(-1).startMs + MINUTE, firstQuote, at)
+        firstQuote = undefined
+        repair(at)
+      }
     })
   }
 
   return {
+    observe(timestampMs, newSecond, partialStart) {
+      if (!fetchHistory || !peers.size) return
+      const time = now()
+      const minute = closedBefore(timestampMs)
+      if (liveMinute === undefined || minute > liveMinute) {
+        const previous = liveMinute ?? bars.at(-1)?.startMs
+        if (previous === undefined) firstQuote = minute
+        else if (previous + MINUTE < minute) gap(previous + MINUTE, minute, time)
+        liveMinute = minute
+        discardSparse(oldestStart(Math.max(time, minute)))
+      }
+      if (newSecond && minute >= checkedBefore) {
+        const count = (sparse.get(minute) ?? 0) + 1
+        if (count === 60) {
+          sparse.delete(minute)
+          partialStarts.delete(minute)
+        } else {
+          sparse.set(minute, count)
+          if (partialStart && !bars.some(bar => bar.startMs === minute)) partialStarts.add(minute)
+        }
+      }
+      missing.delete(minute)
+      repair(time)
+    },
     add(peer) {
       if (!fetchHistory) return
       peers.add(peer)

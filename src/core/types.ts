@@ -2,10 +2,24 @@
 // consumer units at the boundary. Only the internal store works in ticks.
 export type Series = { symbol: string, baseMs: number, tickSize: number }
 export type Bar = { open: number, high: number, low: number, close: number, volume: number }
-export type Slot = { startMs: number } & (Bar | { empty: true } | { missing: true })
+/** A relay can join after the minute opened even when the provider labels
+ * its first quote with the opening second. The observed prices stay intact. */
+export type Slot = { startMs: number } & ((Bar & { partialStart?: true }) | { empty: true } | { missing: true })
 export type Cursor = { symbol: string, epoch: string, seq: number, closedBeforeMs: number }
 export type Snapshot = Cursor & { fromMs: number, slots: readonly Slot[] }
 export type Mutation = Cursor & { slot: Slot }
+/** An immediate quote. The optional current-slot aggregate includes this
+ * quote. A relay receipt time opts sub-minute views into receipt-time bars. */
+export type Quote = {
+  timestampMs: number
+  price: number
+  pending?: Bar & { startMs: number }
+  receivedMs?: number
+  /** Replay of the relay's last observation when a viewer connects. */
+  cached?: true
+  /** The relay began recording this provider minute after it opened. */
+  partialStart?: true
+}
 export type MinuteBar = { startMs: number } & Omit<Bar, 'volume'>
 /** Closed, distinct UTC minute bars in one 24-hour window. */
 export type MinutePage = { symbol: string, bars: readonly MinuteBar[] }
@@ -15,6 +29,8 @@ export type Input = {
   setHistory(snapshot: Snapshot): boolean
   /** Closed minute context. Does not close observations or synchronize the input. */
   setMinutes?(history: MinuteHistory): boolean
+  /** Display only. Never closes a slot or synchronizes the connection. */
+  previewQuote?(quote: Quote): boolean
   push(event: Mutation): void
   disconnected(): void
 }
@@ -22,6 +38,7 @@ export type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>> & {
   /** Add a day of minutes at the requested exclusive UTC boundary. */
   setMinutePage(beforeMs: number, page: MinutePage): PageResult
 }
+export type QuoteInput = SeriesInput & Required<Pick<Input, 'previewQuote'>>
 export type Status = {
   state: 'loading' | 'live' | 'stale' | 'unverified'
   newGap?: readonly [number, number]
@@ -38,6 +55,8 @@ export type Bucket = {
    * Incomplete quote candles lack a whole minute or have no price and a gap. */
   state: 'forming' | 'incomplete' | 'sparse' | 'complete'
   truncated: boolean
+  /** The opening price comes from a mid-minute subscription. */
+  partialStart?: true
   /** Minute history contributes to OHLC. The bar's volume counts live data only. */
   history?: 'only' | 'mixed'
   stale?: boolean
@@ -78,6 +97,8 @@ export type DrawMetrics = {
   timeframeMs: number
   visibleCount: number
   frontierMs: number | null
+  /** Sub-minute candles are grouped by actual relay receipt times. */
+  receiptTime?: boolean
   dpr: number
   min: number
   max: number
@@ -176,6 +197,7 @@ export type CandleSummary = {
   endMs: number
   bar: Bar | null
   forming: boolean
+  partialStart?: true
   coverage: Coverage
   volume: VolumeSummary
   source: 'history' | 'live' | 'mixed' | 'none'
@@ -228,3 +250,4 @@ export type ChartWithBreakout = ChartWithRange & {
   getBreakout(): BreakoutSummary | null
   clearBreakout(): void
 }
+export type ChartWithQuotes = Omit<ChartWithBreakout, 'setSeries'> & { setSeries(series: Series): QuoteInput }

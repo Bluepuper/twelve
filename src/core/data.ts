@@ -14,7 +14,7 @@ type Gap = [number, number]
 type Prices = Omit<Bar, 'volume'>
 const EMPTY = Symbol('empty')
 const MISSING = Symbol('missing')
-type StoredSlot = Bar | typeof EMPTY | typeof MISSING
+type StoredSlot = (Bar & { partialStart?: true }) | typeof EMPTY | typeof MISSING
 export type Update = { gaps: Gap[], touchedMs?: number, expiredFromMs?: number }
 
 export function validSeries(series: Series, timeframeMs: number): boolean {
@@ -86,13 +86,14 @@ function normalizePrices(bar: Prices, tickSize: number): Prices | null {
 function normalize(slot: Slot, series: Series): StoredSlot | null {
   if (!slot || typeof slot !== 'object' || Array.isArray(slot) || !aligned(slot.startMs, series.baseMs)) return null
   if ('empty' in slot || 'missing' in slot) {
-    if ('open' in slot || 'high' in slot || 'low' in slot || 'close' in slot || 'volume' in slot) return null
+    if ('open' in slot || 'high' in slot || 'low' in slot || 'close' in slot || 'volume' in slot || 'partialStart' in slot) return null
     if ('empty' in slot) return slot.empty === true && !('missing' in slot) ? EMPTY : null
     return slot.missing === true ? MISSING : null
   }
   const volume = slot.volume
   const prices = normalizePrices(slot, series.tickSize)
-  return prices && Number.isFinite(volume) && volume >= 0 ? { ...prices, volume } : null
+  if (!prices || !Number.isFinite(volume) || volume < 0 || (slot.partialStart !== undefined && slot.partialStart !== true)) return null
+  return slot.partialStart ? { ...prices, volume, partialStart: true } : { ...prices, volume }
 }
 
 /**
@@ -205,7 +206,10 @@ export class Data {
     const slot = this.#slots[this.#slotIndex(startMs)]
     if (slot === MISSING) return { startMs, missing: true }
     if (slot === EMPTY) return { startMs, empty: true }
-    return slot ? { startMs, ...this.#bar(slot) } : null
+    if (!slot) return null
+    const bar: Slot = { startMs, ...this.#bar(slot) }
+    if (slot.partialStart) bar.partialStart = true
+    return bar
   }
 
   bucket(startMs: number, duration: number): Bucket | null {
@@ -516,6 +520,7 @@ export class Data {
     let hasHistory = false
     let stale = false
     let hasLive = false
+    let partialStart = false
     let bar: Bar | null = null
     for (let t = groupStart(Math.max(startMs, first), MINUTE); t < Math.min(end, frontier); t += MINUTE) {
       let live = this.liveBucket(t, MINUTE)
@@ -540,6 +545,7 @@ export class Data {
       }
       const volume = observed?.volume ?? 0
       if (!bar) {
+        partialStart = !!observed && !!live?.partialStart
         const { open, high, low, close } = prices
         bar = { open, high, low, close, volume }
       } else {
@@ -559,6 +565,7 @@ export class Data {
       startMs, bar, truncated,
       state: forming ? 'forming' : incomplete ? 'incomplete' : sparse ? 'sparse' : 'complete',
     }
+    if (partialStart) result.partialStart = true
     if (hasHistory) {
       result.history = hasLive ? 'mixed' : 'only'
       result.stale = stale
@@ -576,6 +583,8 @@ export class Data {
     }
     const truncated = startMs < first
     let incomplete = truncated
+    let missingOpen = false
+    let partialStart = false
     let prices: Bar | null = null
     const { baseMs } = this.series
     const capacity = DAY / baseMs
@@ -585,7 +594,11 @@ export class Data {
       const slot = this.#slots[index]!
       if (slot === MISSING) { incomplete = true; continue }
       if (slot === EMPTY) continue
+      // An earlier backfill can improve the first observed price without
+      // reaching the opening boundary. Keep the warning through that case.
+      if (slot.partialStart && (!prices || missingOpen)) partialStart = true
       if (!prices) {
+        missingOpen = incomplete
         const { open, high, low, close, volume } = slot
         prices = { open, high, low, close, volume }
       } else {
@@ -596,9 +609,11 @@ export class Data {
       }
     }
     const sparse = this.#quoteStream && prices && MINUTE % baseMs === 0
-    return {
+    const result: Bucket = {
       startMs, bar: prices && this.#bar(prices), truncated,
       state: end > frontier ? 'forming' : !incomplete ? 'complete' : sparse ? 'sparse' : 'incomplete',
     }
+    if (duration >= MINUTE && partialStart && result.state !== 'complete') result.partialStart = true
+    return result
   }
 }

@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { chromium } from 'playwright'
 import { assertLayout, button } from '../acceptance/interactions.mjs'
-import { renderedCandles } from '../provider-ui/candles.mjs'
+import { renderedCandles, renderedCoverage } from '../provider-ui/candles.mjs'
 import { assertChartUnmoved, inspectEmptyChart } from '../provider-ui/startup.mjs'
 
 const { outputDirectory, headers } = JSON.parse(await readFile('vercel.json', 'utf8'))
@@ -13,6 +13,7 @@ const origin = 'https://twelve-sable.vercel.app'
 const endpoint = '/api/twelve'
 const minute = Date.parse('2025-05-01T10:42:00Z')
 const symbol = 'BTC/USD'
+const secondsCopy = 'Candles use server arrival times. Historical seconds are unavailable, and gaps may occur.'
 const published = [94_100, 94_200, 94_050].map((open, index) => ({
   startMs: minute - (3 - index) * 60_000,
   open,
@@ -121,6 +122,15 @@ for (const [device, options] of Object.entries({
       assert.doesNotMatch(await page.locator('.wc-prompt').innerText(), /compare (?:price |provider )?levels/i)
       assert.equal(site.checks(), 1)
       assert.deepEqual(site.sockets, [])
+      const intervals = page.getByRole('combobox', { name: 'More timeframes' })
+      const notice = page.locator('#market-notice')
+      await intervals.selectOption('1000')
+      await notice.filter({ hasText: secondsCopy + ' Checking live BTC/USD availability.' }).waitFor()
+      assert.equal(await page.locator('#quote-basis').innerText(), 'Live quotes only')
+      assert.equal(await page.locator('#connection').innerText(), 'Connecting')
+      await assertLayout(page)
+      await intervals.selectOption('60000')
+      await notice.filter({ hasText: /^Checking live BTC\/USD availability\.$/ }).waitFor()
     } finally {
       config.resolve({ json: { twelveData: true } })
     }
@@ -292,7 +302,7 @@ test('a published close before the range can change a breakout without changing 
   assert.deepEqual(site.errors, [])
 })
 
-test('second charts wait for a closed observation and reuse the live connection', { timeout: 15_000 }, async t => {
+test('provider seconds show the pending quote before a snapshot and reuse the connection', { timeout: 15_000 }, async t => {
   const site = await hosted(t, {}, () => ({ json: { twelveData: true } }))
   const { page } = site
   await page.goto(origin)
@@ -303,14 +313,19 @@ test('second charts wait for a closed observation and reuse the live connection'
   await notice.filter({ hasText: /Showing closed minutes/ }).waitFor()
   const intervals = page.getByRole('combobox', { name: 'More timeframes' })
   await intervals.selectOption('1000')
-  await notice.filter({ hasText: /Minute history has no second-by-second prices/ }).waitFor()
+  await notice.filter({ hasText: secondsCopy }).waitFor()
   await page.locator('.wc-main.wc-waiting').waitFor()
   assert.deepEqual(await renderedCandles(canvas), [])
 
   send({ type: 'quote', price: 94_121.25, timestampMs: minute })
   await notice.filter({ hasText: /later provider timestamp/ }).waitFor()
-  assert.deepEqual(await renderedCandles(canvas), [])
+  assert.match(await notice.innerText(), /^Candles use provider timestamps\. Historical seconds are unavailable/)
+  await page.locator('.wc-quality').filter({ hasText: /^Forming$/ }).waitFor()
+  assert.equal((await renderedCandles(canvas)).length, 1)
+  assert.deepEqual(await page.locator('.wc-reading b').allTextContents(),
+    ['94121.25', '94121.25', '94121.25', '94121.25', '1'])
   send(snapshot)
+  await page.locator('.wc-chart[data-status=unverified]').waitFor()
   await page.locator('.wc-time').filter({ hasText: '10:42:00 UTC' }).waitFor()
   assert.equal((await renderedCandles(canvas)).length, 1)
   assert.deepEqual(await page.locator('.wc-reading b').allTextContents(),
@@ -320,8 +335,148 @@ test('second charts wait for a closed observation and reuse the live connection'
   await site.click('1m')
   await page.locator('.wc-chart[data-timeframe-ms="60000"]').waitFor()
   assert.equal((await renderedCandles(canvas)).length, published.length + 1)
+  assert.doesNotMatch(await notice.innerText(), /Historical seconds/)
+  await intervals.selectOption('5000')
+  await site.click('Disconnect')
+  await notice.filter({ hasText: /Historical seconds are unavailable.*Disconnected\. Reconnect/ }).waitFor()
+  assert.equal(await page.locator('#quote-basis').innerText(), 'Live quotes only')
   assert.equal(site.sockets.length, 1)
   assert.equal(site.checks(), 1)
+  assert.deepEqual(site.errors, [])
+})
+
+for (const width of [1280, 320]) {
+  test('the seconds chart separates actual arrivals from a shared provider timestamp at ' + width + 'px',
+    { timeout: 15_000 }, async t => {
+      const phone = width === 320
+      const site = await hosted(t, {
+        viewport: { width, height: 840 }, hasTouch: phone, isMobile: phone, deviceScaleFactor: phone ? 2 : 1,
+      }, () => ({ json: { twelveData: true } }))
+      const { page } = site
+      await page.goto(origin)
+      const send = await site.nextSocket()
+      const canvas = page.locator('.wc-main')
+      const intervals = page.getByRole('combobox', { name: 'More timeframes' })
+      const time = page.locator('.wc-time')
+      const values = page.locator('.wc-reading b')
+      const quote = (ms, price, extra) => send({
+        type: 'quote', price, timestampMs: minute, receivedMs: minute + ms, ...extra,
+      })
+      const pending = { startMs: minute, open: 94_120, high: 94_126, low: 94_117, close: 94_121, volume: 9 }
+      // A warm join supplies the provider OHLC, but only the latest receipt is known.
+      quote(10_200, 94_121, { pending })
+      await page.locator('.wc-quality').filter({ hasText: /^Forming$/ }).waitFor()
+      assert.deepEqual(await values.allTextContents(), ['94120.00', '94126.00', '94117.00', '94121.00', '9'])
+      send({ type: 'minutes', data: { symbol, stale: false, bars: published } })
+      await intervals.selectOption('1000')
+      await time.filter({ hasText: /^10:42:10 UTC$/ }).waitFor()
+      assert.deepEqual(await values.allTextContents(), ['94121.00', '94121.00', '94121.00', '94121.00', '1'])
+      assert.equal((await renderedCandles(canvas)).length, 1)
+      assert.equal(await page.locator('#quote-basis').innerText(), 'Live quotes only')
+      assert.equal(await page.locator('#market-notice').innerText(), secondsCopy)
+      quote(10_800, 94_123)
+      quote(11_025, 94_122)
+      quote(13_125, 94_124)
+      await time.filter({ hasText: /^10:42:13 UTC$/ }).waitFor()
+      assert.equal(await page.locator('#quote-time').getAttribute('datetime'), new Date(minute).toISOString())
+      assert.equal(await page.locator('#connection').innerText(), 'Receiving')
+      const candles = await renderedCandles(canvas)
+      assert.equal(candles.length, 3)
+      const [first, second, third] = candles.map(candle => candle.x)
+      assert.ok(Math.abs(third - second - 2 * (second - first)) < 2)
+      assert.deepEqual(await renderedCoverage(canvas, [(second + third) / 2]), [{ hatch: true, marker: 'red' }])
+      const position = { x: first, y: (await canvas.boundingBox()).height / 2 }
+      await (phone ? canvas.tap({ position }) : canvas.click({ position }))
+      await time.filter({ hasText: /^10:42:10 UTC$/ }).waitFor()
+      assert.deepEqual(await values.allTextContents(), ['94121.00', '94123.00', '94121.00', '94123.00', '2'])
+      assert.equal(await button(page, 'Pin').isVisible(), false)
+      await assertLayout(page)
+      await intervals.selectOption('5000')
+      await page.locator('.wc-chart[data-timeframe-ms="5000"]').waitFor()
+      assert.deepEqual(await values.allTextContents(), ['94121.00', '94124.00', '94121.00', '94124.00', '4'])
+
+      // Published prices reconcile in provider time without fabricating arrivals.
+      await site.click('1m')
+      await page.locator('.wc-chart[data-timeframe-ms="60000"]').waitFor()
+      assert.deepEqual(await values.allTextContents(), ['94120.00', '94126.00', '94117.00', '94124.00', '12'])
+      const before = await renderedCandles(canvas)
+      assert.equal(before.length, published.length + 1)
+      quote(60_600, 94_127, { timestampMs: minute + 60_000 })
+      send({ ...snapshot, data: { ...snapshot.data, closedBeforeMs: minute + 60_000, missingCount: 59,
+        observed: [{ ...pending, close: 94_124, volume: 12 }] } })
+      await page.locator('.wc-chart[data-status=unverified]').waitFor()
+      assert.deepEqual(await values.allTextContents(), ['94127.00', '94127.00', '94127.00', '94127.00', '1'])
+      // Following moves the viewport forward by one candle. The closed
+      // provider slot replaces its preview once and the new minute forms.
+      const after = await renderedCandles(canvas)
+      assert.deepEqual(after.map(candle => candle.color), ['down', 'up', 'up', 'up'])
+      assert.deepEqual(after.map(candle => candle.x), before.map(candle => candle.x))
+      const closed = { position: { ...position, x: after.at(-2).x } }
+      await (phone ? canvas.tap(closed) : canvas.click(closed))
+      await time.filter({ hasText: /^10:42 UTC$/ }).waitFor()
+      assert.deepEqual(await values.allTextContents(), ['94120.00', '94126.00', '94117.00', '94124.00', '12'])
+      await page.locator('.wc-quality').filter({ hasText: /^Sparse quotes$/ }).waitFor()
+      await assertLayout(page)
+      assert.equal(site.sockets.length, 1)
+      assert.equal(site.checks(), 1)
+      assert.deepEqual(site.errors, [])
+    })
+}
+
+test('a failed retry before the first snapshot restores both the header and arrival candle', { timeout: 15_000 }, async t => {
+  const site = await hosted(t, { reducedMotion: 'reduce' }, () => ({ json: { twelveData: true } }))
+  const { page } = site
+  await page.goto(origin)
+  const first = await site.nextSocket()
+  first({ type: 'quote', timestampMs: minute, receivedMs: minute + 1200, price: 94_123.45 })
+  await page.getByRole('combobox', { name: 'More timeframes' }).selectOption('1000')
+  const close = page.locator('.wc-reading b').nth(3)
+  await close.filter({ hasText: '94123.45' }).waitFor()
+  await site.click('Disconnect')
+  await site.click('Reconnect')
+  const second = await site.nextSocket()
+  second({ type: 'quote', timestampMs: minute + 60_000, receivedMs: minute + 61_100, price: 99_500 })
+  await close.filter({ hasText: '99500.00' }).waitFor()
+  await site.click('Disconnect')
+  await close.filter({ hasText: '94123.45' }).waitFor()
+  assert.equal(await page.locator('#quote-price').innerText(), '$94,123.45')
+  assert.equal(await page.locator('#quote-time').getAttribute('datetime'), new Date(minute).toISOString())
+  assert.deepEqual(site.errors, [])
+})
+
+test('a rejected reconnect restores the last quote and permits a valid earlier retry', { timeout: 15_000 }, async t => {
+  const site = await hosted(t, { reducedMotion: 'reduce' }, () => ({ json: { twelveData: true } }))
+  const { page } = site
+  const quote = (seconds, price) => ({
+    type: 'quote', timestampMs: minute + seconds * 1000, receivedMs: minute + seconds * 1000 + 500, price,
+  })
+  await page.goto(origin)
+  const first = await site.nextSocket()
+  first(quote(1, 94_123.45))
+  first(snapshot)
+  const streaming = page.locator('.wc-chart[data-status=unverified]')
+  await streaming.waitFor()
+  await site.click('Disconnect')
+  await site.click('Reconnect')
+  const second = await site.nextSocket()
+  second(quote(120, 99_500))
+  await page.locator('#quote-price').filter({ hasText: '$99,500.00' }).waitFor()
+  second({ ...snapshot, data: { ...snapshot.data, epoch: 'short', fromMs: minute + 119_000,
+    closedBeforeMs: minute + 120_000, observed: [{ ...observed[0], startMs: minute + 119_000 }] } })
+  await page.locator('#market-notice').filter({ hasText: /History rejected/ }).waitFor()
+  assert.equal(await page.locator('#quote-price').innerText(), '$94,123.45')
+  assert.equal(await page.locator('#quote-time').getAttribute('datetime'), new Date(minute + 1000).toISOString())
+  const third = await site.nextSocket()
+  third({ ...quote(1, 94_123.45), cached: true })
+  third(snapshot)
+  await streaming.waitFor()
+  third({ ...quote(1, 94_125), receivedMs: minute + 1780 })
+  await page.locator('#quote-price').filter({ hasText: '$94,125.00' }).waitFor()
+  await page.locator('.wc-reading b').nth(3).filter({ hasText: '94125.00' }).waitFor()
+  await page.getByRole('combobox', { name: 'More timeframes' }).selectOption('1000')
+  await page.locator('.wc-time').filter({ hasText: /^10:42:01 UTC$/ }).waitFor()
+  assert.deepEqual(await page.locator('.wc-reading b').allTextContents(),
+    ['94123.45', '94125.00', '94123.45', '94125.00', '2'])
   assert.deepEqual(site.errors, [])
 })
 

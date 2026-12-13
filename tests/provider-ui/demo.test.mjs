@@ -5,6 +5,7 @@ import { chromium } from 'playwright'
 import { startServer } from '../../server/server.mjs'
 import { assertLayout, button, reading } from '../acceptance/interactions.mjs'
 import { renderedCandles, renderedCoverage } from './candles.mjs'
+import { capturePriceBadge, renderedPriceMarker } from './live-marker.mjs'
 import { assertChartUnmoved, inspectEmptyChart } from './startup.mjs'
 
 const key = 'provider-ui-injected-value'
@@ -100,6 +101,10 @@ const historyBar = (offset, open, high, low, close) => ({
 const historyResponse = values => Response.json({
   status: 'ok', meta: { symbol: 'BTC/USD', interval: '1min', exchange_timezone: 'UTC' }, values,
 })
+async function locateCandle(canvas, x, input = 'hover') {
+  const { height } = await canvas.boundingBox()
+  await canvas[input]({ position: { x, y: height / 2 } })
+}
 
 for (const phone of [false, true]) {
   test('the local chart paints before configuration and keeps its place on ' + (phone ? 'phone' : 'desktop'),
@@ -142,7 +147,7 @@ for (const phone of [false, true]) {
     })
 }
 
-test('closed REST candles paint before any quote and stay interactive until provider time advances', { timeout }, async t => {
+test('closed REST candles stay interactive as the first live candle forms and closes', { timeout }, async t => {
   const { page, next, historyRequests, connections, frameTypes } = await setup(t, {
     clock: true,
     fetchHistory: async () => historyResponse([
@@ -175,7 +180,14 @@ test('closed REST candles paint before any quote and stay interactive until prov
   }
   await page.getByText('$100,000.61', { exact: true }).waitFor()
   assert.match(await page.locator('#quote-time').innerText(), /10:42:05 UTC/)
-  assert.deepEqual(await renderedCandles(canvas), candles)
+  await page.mouse.move(0, 0)
+  await page.locator('.wc-quality').filter({ hasText: /^Forming$/ }).waitFor()
+  assert.deepEqual(await reading(page), ['100000.00', '100000.61', '100000.00', '100000.61', '62'])
+  const forming = await renderedCandles(canvas)
+  assert.deepEqual(forming.map(candle => candle.color), ['up', 'down', 'up'])
+  await locateCandle(canvas, forming[0].x)
+  await page.locator('.wc-time').filter({ hasText: /^10:40 UTC$/ }).waitFor()
+  assert.deepEqual((await reading(page)).slice(0, 4), ['100000.00', '100007.00', '99998.00', '100005.00'])
   assert.equal(await page.locator('.wc-quality').innerText(), 'History')
   assert.equal(await page.locator('.wc-chart').getAttribute('data-pinned'), 'false')
   assert.equal(frameTypes.filter(type => type === 'quote').length, 62)
@@ -184,12 +196,17 @@ test('closed REST candles paint before any quote and stay interactive until prov
   await page.mouse.move(0, 0)
   upstream.quote(66, 100002)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  await page.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
+  assert.deepEqual(await reading(page), ['100002.00', '100002.00', '100002.00', '100002.00', '1'])
+  assert.equal(await page.locator('.wc-quality').innerText(), 'Forming')
+  const closed = await renderedCandles(canvas)
+  assert.equal(closed.length, 4)
+  await locateCandle(canvas, closed[2].x)
+  await page.locator('.wc-quality').filter({ hasText: /^Sparse quotes$/ }).waitFor()
   assert.deepEqual(await reading(page), ['100000.00', '100000.61', '100000.00', '100000.61', '62'])
-  assert.equal(await page.locator('.wc-quality').innerText(), 'Sparse quotes')
   assert.deepEqual(await canvas.boundingBox(), box)
   assert.equal(connections.length, 1)
   assert.ok(await chart.evaluate(node => node.isSameNode(document.querySelector('.wc-chart'))))
-  assert.equal((await renderedCandles(canvas)).length, 3)
   assert.equal(frameTypes.filter(type => type === 'snapshot').length, 1)
 })
 
@@ -201,6 +218,11 @@ test('historical prices support touch, keyboard navigation and timeframe changes
     fetchHistory: async url => historyResponse(new URL(url).searchParams.has('end_date') ? [] : values),
   })
   const upstream = await next()
+  const olderRequests = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname === '/twelve' && url.searchParams.has('before')) olderRequests.push(url.searchParams.get('before'))
+  })
   const canvas = page.locator('.wc-main')
   const quality = page.locator('.wc-quality')
   await quality.filter({ hasText: /^History$/ }).waitFor()
@@ -254,15 +276,20 @@ test('historical prices support touch, keyboard navigation and timeframe changes
     return gaps[Math.floor(gaps.length / 2)]
   }
   assert.ok(pitch(await renderedCandles(canvas)) > pitch(current))
-  await canvas.press('PageUp')
+  assert.deepEqual(olderRequests, [])
+  // Page toward the oldest loaded minute at the current zoom.
+  for (let step = 0; step < values.length && olderRequests.length === 0; step++) {
+    await canvas.press('PageUp')
+  }
+  await page.locator('#market-notice').filter({ hasText: 'No more history available.' }).waitFor()
   await paint(page)
   const pannedTime = await page.locator('.wc-time').innerText()
   assert.ok(pannedTime < '10:39 UTC')
-  // Backward navigation requests the page before the earliest loaded minute.
+  const oldest = values.at(-1).datetime
+  const oldestMs = String(Date.parse(oldest.replace(' ', 'T') + 'Z'))
   const requests = () => historyRequests.map(url => url.searchParams.get('end_date'))
-  await until(() => historyRequests.length >= 2)
-  const requestedPages = [null, values.at(-1).datetime]
-  assert.deepEqual(requests(), requestedPages)
+  assert.deepEqual(olderRequests, [oldestMs])
+  assert.deepEqual(requests(), [null, oldest])
 
   // The first live snapshot must preserve the position of candles already in view.
   const panned = await renderedCandles(canvas)
@@ -279,16 +306,18 @@ test('historical prices support touch, keyboard navigation and timeframe changes
   await page.locator('.wc-chart[data-following=true]').waitFor()
   // Neither timeframe change should request any additional minute data.
   for (const [frame, bar] of [
-    ['5m', ['99999.00', '100001.00', '99998.00', '100000.00', '–']],
-    ['15m', ['99988.00', '100001.00', '99987.00', '100000.00', '–']],
+    ['5m', ['99999.00', '100001.00', '99998.00', '100001.00', '–']],
+    ['15m', ['99988.00', '100001.00', '99987.00', '100001.00', '–']],
   ]) {
     await button(page, frame).tap()
     await paint(page)
-    assert.equal(await quality.innerText(), 'Mixed')
+    assert.equal(await quality.innerText(), 'Forming')
+    assert.match(await quality.getAttribute('title'), /No second-level evidence/)
     assert.deepEqual(await reading(page), bar)
     await assertLayout(page)
   }
-  assert.deepEqual(requests(), requestedPages)
+  assert.deepEqual(olderRequests, [oldestMs])
+  assert.deepEqual(requests(), [null, oldest])
   assert.equal(frameTypes.filter(type => type === 'minutes').length, 1)
 })
 
@@ -366,6 +395,58 @@ test('waiting, history, preview and observed prices keep the plot and guide in p
   assert.deepEqual(await positions(), initial)
 })
 
+test('the current price badge, line and forming candle paint together at both widths', { timeout }, async t => {
+  for (const phone of [false, true]) await t.test(phone ? '320 CSS px' : '1280 CSS px', async t => {
+    const { page, next } = await setup(t, { phone, beforeOpen: capturePriceBadge })
+    const upstream = await next()
+    const canvas = page.locator('.wc-main')
+    await page.locator('.wc-main.wc-waiting').waitFor()
+    const bounds = await canvas.boundingBox()
+    assert.deepEqual(await renderedCandles(canvas), [])
+    upstream.accept()
+
+    async function check(second, value, clock, status, bar, colors) {
+      upstream.quote(second, value)
+      const price = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value)
+      await page.getByText(price, { exact: true }).waitFor()
+      await page.locator(`.wc-chart[data-status=${status}]`).waitFor()
+      await page.locator('.wc-time').filter({ hasText: clock + ' UTC' }).waitFor()
+      await paint(page)
+      assert.equal(await page.locator('.wc-quality').innerText(), 'Forming')
+      assert.deepEqual(await reading(page), bar)
+      const candles = await renderedCandles(canvas)
+      assert.deepEqual(candles.map(candle => candle.color), colors)
+      const { x } = candles.at(-1)
+      const { y, ...marker } = await renderedPriceMarker(canvas, x)
+      assert.deepEqual(marker, { text: bar[3], badge: true, line: true, atCandle: true })
+      assert.deepEqual(await canvas.boundingBox(), bounds)
+      await assertLayout(page)
+      return { x, y }
+    }
+
+    const first = await check(5, 100000, '10:42', 'loading',
+      ['100000.00', '100000.00', '100000.00', '100000.00', '1'], ['up'])
+    const raised = await check(5, 100002, '10:42', 'loading',
+      ['100000.00', '100002.00', '100000.00', '100002.00', '2'], ['up'])
+    const lowered = await check(5, 99998, '10:42', 'loading',
+      ['100000.00', '100002.00', '99998.00', '99998.00', '3'], ['down'])
+    const nextMinute = await check(60, 100001, '10:43', 'unverified',
+      ['100001.00', '100001.00', '100001.00', '100001.00', '1'], ['down', 'up'])
+    assert.ok(raised.y < first.y && lowered.y > first.y && nextMinute.y < lowered.y)
+    assert.ok(Math.abs(first.x - raised.x) <= 1 && Math.abs(first.x - lowered.x) <= 1)
+    if (!phone) {
+      // Hovering close to the last price must leave its badge on the candle's close.
+      await canvas.hover({ position: { x: first.x, y: nextMinute.y + 5 } })
+      await paint(page)
+      const labels = await canvas.evaluate(el => el.priceLabels)
+      assert.equal(labels.length, 2)
+      const live = labels.find(label => label.text === '100001.00')
+      assert.equal(live?.y, nextMinute.y)
+      assert.ok(Math.abs(labels[0].y - labels[1].y) >= 23)
+    }
+  })
+})
+
 test('a live-first pin survives late overlapping history shared by cold and warm viewers', { timeout }, async t => {
   const fetch = Promise.withResolvers()
   const { page, open, next, connections, subscriptions, historyRequests, frameTypes } = await setup(t, {
@@ -402,11 +483,11 @@ test('a live-first pin survives late overlapping history shared by cold and warm
   assert.deepEqual(await reading(page), before)
   assert.match(await page.locator('.wc-candle-source').innerText(), /Published OHLC.*Pinned quotes/)
   assert.equal(await page.locator('.wc-recording-prices').innerText(), '2 quotes · High 100003.00 · Low 100000.00')
-  assert.equal((await renderedCandles(canvas)).length, 2)
+  assert.equal((await renderedCandles(canvas)).length, 3)
   await second.reload()
   await until(() => frameTypes.filter(type => type === 'minutes').length === 3)
   await second.locator('.wc-chart[data-status=unverified]').waitFor()
-  assert.equal((await renderedCandles(second.locator('.wc-main'))).length, 2)
+  assert.equal((await renderedCandles(second.locator('.wc-main'))).length, 3)
   assert.equal(historyRequests.length, 1)
   assert.equal(subscriptions.length, 1)
 })
@@ -441,21 +522,230 @@ test('warm reload keeps published candle boundaries when the relay restores spar
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
   await paint(page)
   assert.equal(historyRequests.length, 1)
-  assert.deepEqual(await renderedCandles(canvas), cached)
-  assert.deepEqual(await renderedCoverage(canvas, cached.map(({ x }) => x)), [
+  const forming = await renderedCandles(canvas)
+  assert.deepEqual(forming.map(bar => bar.color), ['up', 'down', 'up'])
+  assert.deepEqual(await renderedCoverage(canvas, forming.map(({ x }) => x)), [
+    { hatch: false, marker: null },
     { hatch: false, marker: null },
     { hatch: false, marker: null },
   ])
+  assert.deepEqual(await reading(page), ['100001.00', '100002.00', '100001.00', '100002.00', '2'])
+  await locateCandle(canvas, forming[1].x)
+  await page.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
   assert.deepEqual(await reading(page), latest)
-  const box = await canvas.boundingBox()
-  await page.mouse.move(box.x + cached[0].x, box.y + box.height / 2)
-  await paint(page)
+  await locateCandle(canvas, forming[0].x)
+  await page.locator('.wc-time').filter({ hasText: /^10:42 UTC$/ }).waitFor()
   assert.deepEqual(await reading(page), ['100000.00', '100010.00', '100000.00', latest[0], '–'])
   await page.mouse.move(0, 0)
   resumed.quote(180, 100003)
-  await page.locator('.wc-time').filter({ hasText: '10:44 UTC' }).waitFor()
+  await page.locator('.wc-time').filter({ hasText: /^10:45 UTC$/ }).waitFor()
+  assert.deepEqual(await reading(page), ['100003.00', '100003.00', '100003.00', '100003.00', '1'])
+  const advanced = await renderedCandles(canvas)
+  assert.equal(advanced.length, 4)
+  await locateCandle(canvas, advanced[2].x)
+  await page.locator('.wc-time').filter({ hasText: /^10:44 UTC$/ }).waitFor()
   assert.deepEqual(await reading(page), ['100001.00', '100002.00', '100001.00', '100002.00', '2'])
-  assert.equal((await renderedCandles(canvas)).length, 3)
+})
+
+test('the first partial minute stays marked for warm viewers until published OHLC replaces it', { timeout }, async t => {
+  for (const phone of [false, true]) await t.test(phone ? '320 CSS px' : '1280 CSS px', async t => {
+    const joinedAt = historyTime + 25_000
+    let now = joinedAt
+    let fetches = 0
+    const refresh = Promise.withResolvers()
+    const previous = historyBar(-1, 47835.20, 47850.50, 47830.40, 47845.10)
+    const published = historyBar(0, 47845.10, 47933.76, 47845.09, 47901.73)
+    const { page, open, next, subscriptions, connections, historyRequests } = await setup(t, {
+      clock: true,
+      phone,
+      now: () => now,
+      beforeOpen: viewer => viewer.clock.setSystemTime(now),
+      fetchHistory: async () => ++fetches === 1 ? historyResponse([previous]) : refresh.promise,
+    })
+    const upstream = await next()
+    const quality = viewer => viewer.locator('.wc-quality')
+    await quality(page).filter({ hasText: /^History$/ }).waitFor()
+    const previousClose = (await reading(page))[3]
+    assert.equal(previousClose, '47845.10')
+
+    upstream.accept()
+    const burst = [47905.01, 47933.68, ...Array.from({ length: 32 }, (_, i) => 47906 + i / 10), 47901.73]
+    for (const [i, value] of burst.entries()) {
+      now = joinedAt + i * 1000
+      upstream.quote(0, value)
+    }
+    await page.locator('#quote-price').filter({ hasText: /^\$47,901\.73$/ }).waitFor()
+    await page.locator('.wc-time').filter({ hasText: /^10:42 UTC$/ }).waitFor()
+    await paint(page)
+    assert.equal(await page.locator('#quote-time').getAttribute('datetime'), '2025-05-01T10:42:00.000Z')
+    assert.deepEqual(await reading(page), ['47905.01', '47933.68', '47901.73', '47901.73', '35'])
+
+    now = historyTime + minuteMs
+    await page.clock.setSystemTime(now)
+    upstream.quote(60, 47902.02)
+    await page.locator('#quote-price').filter({ hasText: /^\$47,902\.02$/ }).waitFor()
+    const warm = await open('/demo/')
+    await warm.locator('#quote-price').filter({ hasText: /^\$47,902\.02$/ }).waitFor()
+    assert.equal(subscriptions.length, 1)
+    assert.equal(connections.length, 2)
+    assert.equal(historyRequests.length, 1)
+
+    const hasPartialMarker = (canvas, center) => canvas.evaluate((el, center) => {
+      const { width, height } = el.getBoundingClientRect()
+      const dx = el.width / width
+      const dy = el.height / height
+      const ctx = new OffscreenCanvas(el.width, el.height).getContext('2d', { willReadFrequently: true })
+      ctx.drawImage(el, 0, 0)
+      const { data } = ctx.getImageData(Math.round((center - 4) * dx), Math.round((height - 64) * dy),
+        Math.round(8 * dx), Math.round(27 * dy))
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i] === 163 && data[i + 1] === 91 && data[i + 2] === 0 && data[i + 3] === 255) return true
+      }
+      return false
+    }, center)
+
+    const views = []
+    for (const viewer of [page, warm]) {
+      const canvas = viewer.locator('canvas.wc-main')
+      await viewer.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
+      const candles = await renderedCandles(canvas)
+      assert.deepEqual(candles.map(({ color }) => color), ['up', 'down', 'up'])
+      const { x } = candles[1]
+      assert.ok(await hasPartialMarker(canvas, x), 'The first closed minute shows its amber diamond')
+      await locateCandle(canvas, x, phone ? 'tap' : 'click')
+      await viewer.locator('.wc-time').filter({ hasText: /^10:42 UTC$/ }).waitFor()
+      assert.equal(await quality(viewer).innerText(), 'Partial start')
+      assert.match(await viewer.locator('.wc-candle-source').innerText(), /Quotes started mid-minute\. The open is provisional\./)
+      assert.deepEqual(await reading(viewer), ['47905.01', '47933.68', '47901.73', '47901.73', '35'])
+      views.push({ viewer, canvas, x, candles, node: await canvas.elementHandle(), bounds: await canvas.boundingBox() })
+    }
+
+    now = joinedAt + minuteMs - 1
+    await Promise.all([page, warm].map(viewer => viewer.clock.setSystemTime(now)))
+    upstream.quote(60, 47902.03)
+    await page.locator('#quote-price').filter({ hasText: /^\$47,902\.03$/ }).waitFor()
+    assert.equal(historyRequests.length, 1)
+    now++
+    upstream.quote(60, 47902.04)
+    await until(() => historyRequests.length === 2)
+    upstream.quote(60, 47902.05)
+    await warm.locator('#quote-price').filter({ hasText: /^\$47,902\.05$/ }).waitFor()
+    assert.deepEqual(historyRequests.map(url => url.searchParams.get('end_date')), [null, null])
+    refresh.resolve(historyResponse([published, previous]))
+
+    for (const view of views) {
+      const { viewer, canvas, x, candles } = view
+      await quality(viewer).filter({ hasText: /^History$/ }).waitFor()
+      assert.equal(await viewer.locator('.wc-time').innerText(), '10:42 UTC')
+      assert.deepEqual(await reading(viewer), [previousClose, '47933.76', '47845.09', '47901.73', '–'])
+      assert.doesNotMatch(await viewer.locator('.wc-candle-source').innerText(), /The open is provisional/)
+      const repaired = await renderedCandles(canvas)
+      assert.deepEqual(repaired.map(({ color }) => color), ['up', 'up', 'up'])
+      assert.ok(repaired.every((candle, i) => Math.abs(candle.x - candles[i].x) <= 1))
+      assert.equal(await hasPartialMarker(canvas, x), false)
+      await assertChartUnmoved(viewer, view)
+    }
+    now += minuteMs
+    await Promise.all([page, warm].map(viewer => viewer.clock.setSystemTime(now)))
+    upstream.quote(120, 47903.01)
+    await warm.locator('#quote-price').filter({ hasText: /^\$47,903\.01$/ }).waitFor()
+    assert.equal(historyRequests.length, 2)
+    assert.equal(connections.length, 2)
+    assert.equal(subscriptions.length, 1)
+  })
+})
+
+test('a bounded history repair fills only the published UTC handoff minute', { timeout }, async t => {
+  for (const phone of [false, true]) await t.test(phone ? 'cached at 320 CSS px' : 'fetched at 1280 CSS px', async t => {
+    let now = historyTime - (phone ? minuteMs : 0)
+    let fetches = 0
+    const repair = Promise.withResolvers()
+    const earlier = historyBar(-7, 100004, 100007, 100002, 100006)
+    const older = historyBar(-4, 100005, 100015, 100002, 100009)
+    const published = historyBar(-2, 100010, 100015, 100004, 100006)
+    const { page, next, historyRequests, frameTypes } = await setup(t, {
+      path: '/demo/#twelve', phone, now: () => now,
+      fetchHistory: async () => ++fetches === 1 ? historyResponse([published, older, earlier]) : repair.promise,
+    })
+    let upstream = await next()
+    const quality = page.locator('.wc-quality')
+    const canvas = page.locator('.wc-main')
+    await quality.filter({ hasText: /^History$/ }).waitFor()
+
+    if (phone) {
+      await button(page, 'Disconnect').tap()
+      await until(() => upstream.closed)
+      now = historyTime
+      await page.reload()
+      upstream = await next(1)
+      await quality.filter({ hasText: /^History$/ }).waitFor()
+      assert.equal(frameTypes.filter(type => type === 'minutes').length, 2)
+    }
+    assert.equal(historyRequests.length, 1)
+    upstream.accept()
+    upstream.quote(5, 100003)
+    upstream.quote(5, 99996)
+    await page.getByText('$99,996.00', { exact: true }).waitFor()
+    await quality.filter({ hasText: /^Forming$/ }).waitFor()
+    const live = ['100003.00', '100003.00', '99996.00', '99996.00', '2']
+    assert.deepEqual(await reading(page), live)
+    if (phone) await until(() => historyRequests.length === 2)
+    else assert.equal(historyRequests.length, 1)
+    now = historyTime + minuteMs
+    upstream.quote(60, 99995)
+    await page.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
+
+    await paint(page)
+    const candles = await renderedCandles(canvas)
+    assert.deepEqual(candles.map(bar => bar.color), ['up', 'down', 'down', 'up'])
+    const pitch = (candles[3].x - candles[0].x) / 5
+    const centers = Array.from({ length: 6 }, (_, i) => candles[0].x + i * pitch)
+    assert.ok(Math.abs(centers[2] - candles[1].x) <= 1)
+    const [olderX, absentX, publishedX, seamX, liveX] = centers
+    const clear = { hatch: false, marker: null }
+    const missing = { hatch: true, marker: 'red' }
+    assert.deepEqual(await renderedCoverage(canvas, centers), [clear, missing, clear, missing, clear, clear])
+    assert.equal(await quality.innerText(), 'Forming')
+    const empty = ['–', '–', '–', '–', '–']
+    assert.deepEqual(await reading(page), ['99995.00', '99995.00', '99995.00', '99995.00', '1'])
+    const at = async (x, time, bar) => {
+      const { height } = await canvas.boundingBox()
+      await canvas.hover({ position: { x, y: height / 2 } })
+      await page.locator('.wc-time').filter({ hasText: time + ' UTC' }).waitFor()
+      assert.deepEqual(await reading(page), bar)
+    }
+    await at(liveX, '10:42', live)
+    assert.equal(await quality.innerText(), 'Sparse quotes')
+    await at(seamX, '10:41', empty)
+    await page.mouse.move(0, 0)
+    await until(() => historyRequests.length === 2)
+
+    // The overlap is one published minute, and the older missing minute
+    // remains absent. The handoff prices differ from both neighbors.
+    repair.resolve(historyResponse([historyBar(-1, 100001, 100011, 99999, 100008), published]))
+    await until(() => frameTypes.filter(type => type === 'minutes').length === (phone ? 3 : 2))
+    await paint(page)
+    const repaired = await renderedCandles(canvas)
+    assert.deepEqual(repaired.map(bar => bar.color), ['up', 'down', 'up', 'down', 'up'])
+    assert.ok(repaired.every(({ x }, i) => Math.abs(x - [olderX, publishedX, seamX, liveX, centers[5]][i]) <= 1))
+    assert.deepEqual(await renderedCoverage(canvas, centers), [clear, missing, clear, clear, clear, clear])
+    await at(absentX, '10:39', empty)
+    await at(publishedX, '10:40', ['100010.00', '100015.00', '100004.00', '100006.00', '–'])
+    await at(seamX, '10:41', ['100001.00', '100011.00', '99999.00', '100008.00', '–'])
+    assert.equal(await quality.innerText(), 'History')
+    await at(liveX, '10:42', live)
+
+    const { height } = await canvas.boundingBox()
+    const position = { x: liveX, y: height / 2 }
+    await (phone ? canvas.tap({ position }) : canvas.click({ position }))
+    await page.locator('.wc-gap').first().waitFor()
+    assert.ok((await page.locator('.wc-gap').allTextContents()).includes('Gap 10:42:06–10:42:59'))
+    await canvas.press('Escape')
+    await quality.filter({ hasText: /^Sparse quotes$/ }).waitFor()
+    assert.deepEqual(await reading(page), live)
+    await assertLayout(page)
+    assert.equal(historyRequests.length, 2)
+  })
 })
 
 test('reconnect displays stale cached candles immediately and keeps history if streaming fails', { timeout }, async t => {
@@ -512,7 +802,7 @@ for (const [failure, fetchHistory] of [
     await page.getByText('$100,001.00', { exact: true }).waitFor()
     upstream.quote(7, 100002)
     await page.locator('.wc-chart[data-status=unverified]').waitFor()
-    assert.deepEqual(await reading(page), ['100001.00', '100001.00', '100001.00', '100001.00', '1'])
+    assert.deepEqual(await reading(page), ['100001.00', '100002.00', '100001.00', '100002.00', '2'])
     assert.equal(connections.length, 1)
   })
 }
@@ -580,16 +870,17 @@ test('live preview, closed quotes, gaps and corrections survive a legacy hash an
   assert.equal(await page.locator('#quote-count, #quote-strip').count(), 0)
   assert.equal(await page.getByText('Arrivals in this tab', { exact: true }).count(), 0)
   await page.locator('.wc-chart[data-status=loading]').waitFor()
-  assert.ok(await page.locator('.wc-reading').isHidden())
+  await page.locator('.wc-quality').filter({ hasText: /^Forming$/ }).waitFor()
+  assert.deepEqual(await reading(page), ['100000.00', '100000.50', '100000.00', '100000.50', '2'])
   upstream.quote(1, 100000.3)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
-  assert.deepEqual(await reading(page), ['100000.00', '100000.50', '100000.00', '100000.50', '2'])
+  assert.deepEqual(await reading(page), ['100000.00', '100000.50', '100000.00', '100000.30', '3'])
   assert.equal(await page.locator('.wc-quality').innerText(), 'Forming')
   for (const [sec, value] of [[2, 100003], [3, 99997], [5, 100000], [60, 100000.7]]) upstream.quote(sec, value)
-  await page.locator('.wc-quality').filter({ hasText: /^Sparse quotes$/ }).waitFor()
+  await page.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
   const canvas = page.locator('.wc-main')
-  await canvas.press('ArrowLeft')
-  await canvas.press('Enter')
+  const [closed] = await renderedCandles(canvas)
+  await locateCandle(canvas, closed.x, 'click')
   const inspector = page.getByRole('region', { name: 'Candle inspector' })
   const recordedPrices = inspector.locator('.wc-recording-prices')
   const assertRecording = (count, low) => recordedPrices.filter({
@@ -658,8 +949,10 @@ test('rejection requires Retry and Disconnect cancels backoff', { timeout }, asy
   second.quote(31, 100000.52)
   second.quote(60, 100000.53)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
-  await page.locator('.wc-main').press('ArrowLeft')
-  await page.locator('.wc-main').press('Enter')
+  await page.locator('.wc-time').filter({ hasText: /^10:43 UTC$/ }).waitFor()
+  const canvas = page.locator('.wc-main')
+  const [closed] = await renderedCandles(canvas)
+  await locateCandle(canvas, closed.x, 'tap')
   await page.locator('.wc-recording-coverage').filter({ hasText: '2 of 60 seconds with quotes' }).waitFor()
   assert.equal(await page.locator('.wc-recording-note').innerText(), 'Prices before 10:42:10 UTC are unknown.')
   await button(page, 'Gap 10:42:00–10:42:09').waitFor()
@@ -689,11 +982,16 @@ test('sixty seconds of local arrival time cannot advance a repeated provider tim
   assert.match(await time.innerText(), /10:42:05 UTC/)
   assert.match(await page.locator('#market-notice').innerText(), /later provider timestamp/)
   assert.equal(await page.locator('.wc-chart').getAttribute('data-status'), 'loading')
-  assert.ok(await page.locator('.wc-reading').isHidden())
+  assert.equal(await page.locator('.wc-quality').innerText(), 'Forming')
+  assert.deepEqual(await reading(page), ['100000.00', '100001.00', '100000.00', '100001.00', '2'])
   peer.quote(66, 100002)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  assert.deepEqual(await reading(page), ['100002.00', '100002.00', '100002.00', '100002.00', '1'])
+  const canvas = page.locator('.wc-main')
+  const [closed] = await renderedCandles(canvas)
+  await locateCandle(canvas, closed.x)
+  await page.locator('.wc-quality').filter({ hasText: /^Sparse quotes$/ }).waitFor()
   assert.deepEqual(await reading(page), ['100000.00', '100001.00', '100000.00', '100001.00', '2'])
-  assert.equal(await page.locator('.wc-quality').innerText(), 'Sparse quotes')
   assert.equal(connections.length, 1)
   await page.clock.fastForward(11_000)
   await until(() => peer.closed)

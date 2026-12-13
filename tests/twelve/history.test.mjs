@@ -18,6 +18,10 @@ function response(values, extra) {
     values, ...extra })
 }
 
+function fullMinute(socket, startMs, price) {
+  for (let second = 0; second < 60; second++) socket.quote(startMs + second * 1000, price)
+}
+
 function harness(t, options) {
   const sockets = []
   const calls = []
@@ -122,6 +126,478 @@ test('a minute forming when requested stays excluded if the response crosses a U
   calls[0].resolve(response([row(at), row(at - minute)]))
   await setImmediate()
   assert.deepEqual(a.messages[0].data.bars.map(bar => bar.startMs), [at - minute])
+})
+
+test('repair the handoff before batching sparse minutes, in either arrival order', async t => {
+  for (const liveFirst of [true, false]) {
+    const { calls, sockets, join, setTime } = harness(t)
+    const first = join()
+    const second = join()
+    const socket = sockets[0]
+    socket.accept()
+    if (liveFirst) socket.quote(at + 5000, 99)
+    calls[0].resolve(response([row(at - 2 * minute)]))
+    await setImmediate()
+    if (!liveFirst) socket.quote(at + 5000, 99)
+    setTime(at + minute - 1)
+    socket.quote(at + 5000, 98)
+    assert.equal(calls.length, 1)
+    setTime(at + minute)
+    socket.quote(at + minute, 97)
+    socket.quote(at + minute, 96)
+    assert.equal(calls.length, 2)
+    const third = join()
+    assert.equal(calls.length, 2)
+    const snapshot = first.messages.find(message => message.type === 'snapshot').data
+    assert.equal(snapshot.fromMs, at + 5000)
+    assert.equal(snapshot.closedBeforeMs, at + minute)
+    assert.equal(snapshot.slots[0].volume, 2)
+    calls[1].resolve(response([row(at - minute), row(at + minute)]))
+    await setImmediate()
+    for (const peer of [first, second, third]) {
+      const { type, data } = peer.messages.at(-1)
+      assert.equal(type, 'minutes')
+      assert.deepEqual(data.bars.map(bar => bar.startMs), [at - 2 * minute, at - minute])
+      assert.equal(peer.messages.filter(message => message.type === 'snapshot').length, 1)
+    }
+    for (let i = 2; i <= 10; i++) {
+      setTime(at + i * minute)
+      socket.quote(at + i * minute, 100)
+      assert.equal(calls.length, 2 + Math.floor((i - 1) / 3))
+      if ((i - 1) % 3 === 0) {
+        calls.at(-1).resolve(response(Array.from({ length: i }, (_, j) => row(at + j * minute))))
+        await setImmediate()
+        for (const peer of [first, second, third]) {
+          assert.equal(peer.messages.at(-1).data.bars.at(-1).startMs, at + (i - 1) * minute)
+        }
+      }
+    }
+    assert.equal(first.messages.findLast(message => message.type === 'event').data.seq, 10)
+  }
+})
+
+test('minute-stamped quotes share a published refresh without replaying or replacing observations', async t => {
+  const { calls, sockets, join, setTime } = harness(t)
+  const viewers = [join(), join()]
+  calls[0].resolve(response([row(at - minute)]))
+  await setImmediate()
+  const socket = sockets[0]
+  socket.accept()
+  const volumes = [1, 18, 50]
+  for (const [i, count] of volumes.entries()) {
+    setTime(at + i * minute)
+    for (let n = 0; n < count; n++) socket.quote(at + i * minute, 105 + n)
+  }
+  setTime(at + 3 * minute - 1)
+  socket.quote(at + 3 * minute, 103)
+  assert.equal(calls.length, 1)
+  setTime(at + 3 * minute)
+  for (let n = 0; n < 60; n++) socket.quote(at + 3 * minute, 104)
+  assert.equal(calls.length, 2)
+  calls[1].resolve(response([row(at), row(at + minute), row(at + 2 * minute), row(at + 3 * minute)]))
+  await setImmediate()
+  for (const viewer of viewers) {
+    const snapshot = viewer.messages.filter(message => message.type === 'snapshot')
+    const events = viewer.messages.filter(message => message.type === 'event')
+    assert.equal(snapshot.length, 1)
+    assert.deepEqual([snapshot[0].data.slots[0].volume, ...events.map(event => event.data.slot.volume)], volumes)
+    assert.deepEqual(viewer.messages.at(-1).data.bars.map(bar => bar.startMs),
+      [at - minute, at, at + minute, at + 2 * minute])
+  }
+  socket.quote(at + minute, 92)
+  const correction = viewers[0].messages.at(-1).data
+  assert.equal(correction.seq, 4)
+  assert.equal(correction.closedBeforeMs, at + 3 * minute)
+  assert.equal(correction.slot.volume, 19)
+  assert.equal(correction.slot.close, 92)
+})
+
+test('one mid-minute subscription shares an early refresh across warm viewers and preserves the recorded prices', async t => {
+  const { calls, sockets, join, setTime } = harness(t)
+  setTime(at + 25_000)
+  const first = join()
+  calls[0].resolve(response([row(at - minute)]))
+  await setImmediate()
+  const socket = sockets[0]
+  socket.accept()
+  socket.quote(at, 105)
+  assert.equal(first.messages.at(-1).partialStart, true)
+  for (let i = 1; i < 35; i++) socket.quote(at, 106)
+  const warm = join()
+  const preview = warm.messages.at(-1)
+  assert.equal(preview.cached, true)
+  assert.equal(preview.partialStart, true)
+  assert.equal(preview.pending.volume, 35)
+  setTime(at + minute + 25_000)
+  socket.quote(at, 104)
+  assert.equal(calls.length, 1, 'wall time alone cannot trigger a refresh')
+  socket.quote(at + minute, 103)
+  assert.equal(calls.length, 2)
+  const later = join()
+  const recorded = { startMs: at, open: 105, high: 106, low: 104, close: 104, volume: 36, partialStart: true }
+  for (const viewer of [first, warm, later]) {
+    assert.deepEqual(viewer.messages.at(-1).data.slots[0], recorded)
+    assert.equal(viewer.messages.at(-2).partialStart, undefined)
+  }
+  socket.quote(at, 103)
+  assert.deepEqual(first.messages.at(-1).data.slot, { ...recorded, close: 103, low: 103, volume: 37 })
+  calls[1].resolve(response([row(at, { open: 100, high: 107, close: 103 })]))
+  await setImmediate()
+  for (const viewer of [first, warm, later]) {
+    assert.equal(viewer.messages.at(-1).data.bars.at(-1).open, 100)
+    assert.equal(viewer.messages.filter(m => m.type === 'snapshot').length, 1)
+  }
+  setTime(at + 2 * minute + 25_000)
+  socket.quote(at + 2 * minute, 108)
+  assert.equal(calls.length, 2, 'subsequent sparse minutes still batch')
+})
+
+test('a new upstream minute after reconnect waits for UTC close and needs no early repair after complete coverage', async t => {
+  for (const complete of [false, true]) {
+    const { calls, sockets, join, setTime, stream } = harness(t)
+    setTime(at - minute)
+    const original = join()
+    calls[0].resolve(response([row(at - 2 * minute)]))
+    await setImmediate()
+    sockets[0].accept()
+    sockets[0].quote(at - minute, 100)
+    assert.equal(original.messages.at(-1).partialStart, undefined)
+    stream.remove(original)
+    setTime(at + 25_000)
+    const joined = join()
+    const socket = sockets[1]
+    socket.accept()
+    socket.quote(at, 101)
+    assert.equal(joined.messages.find(m => m.type === 'quote').partialStart, true)
+    setTime(at + minute - 1)
+    socket.quote(at + minute, 102)
+    if (complete) for (let i = 1; i < 60; i++) socket.quote(at + i * 1000, 101)
+    assert.equal(calls.length, 1, 'provider time alone cannot start an early refresh')
+    setTime(at + minute)
+    socket.quote(at + minute, 103)
+    assert.equal(calls.length, complete ? 1 : 2)
+  }
+})
+
+test('a failed or omitted early open falls back to ordinary bounded sparse repairs and honors rate limits', async t => {
+  for (const status of [200, 503, 429]) {
+    const { calls, sockets, join, setTime } = harness(t)
+    const joined = at + 25_000
+    setTime(joined)
+    const viewer = join()
+    calls[0].resolve(response([row(at - minute)]))
+    await setImmediate()
+    const socket = sockets[0]
+    socket.accept()
+    socket.quote(at, 106)
+    setTime(joined + minute - 1)
+    socket.quote(at + minute, 103)
+    assert.equal(calls.length, 1)
+    setTime(joined + minute)
+    socket.quote(at + minute, 104)
+    assert.equal(calls.length, 2)
+    calls[1].resolve(status === 200 ? response([row(at - minute)]) : new Response(null, { status }))
+    await setImmediate()
+    const fallback = joined + (status === 429 ? 6 : 4) * minute
+    setTime(fallback - 1)
+    socket.quote(at + minute, 105)
+    assert.equal(calls.length, 2)
+    setTime(fallback)
+    socket.quote(at + minute, 106)
+    assert.equal(calls.length, 3)
+    calls[2].resolve(response([row(at)]))
+    await setImmediate()
+    assert.deepEqual(viewer.messages.at(-1).data.bars.map(b => b.startMs), [at - minute, at])
+    assert.equal(viewer.messages.find(m => m.type === 'snapshot').data.slots[0].open, 106)
+  }
+})
+
+test('cancelling a partial-start refresh preserves one replacement without reclassifying an active minute', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, sockets, join, stream, setTime } = harness(t, { historyIdleMs: 10 })
+  setTime(at + 25_000)
+  const first = join()
+  calls[0].resolve(response([row(at - minute)]))
+  await setImmediate()
+  sockets[0].accept()
+  sockets[0].quote(at, 101)
+  setTime(at + minute + 25_000)
+  sockets[0].quote(at + minute, 102)
+  assert.equal(calls.length, 2)
+  stream.remove(first)
+  t.mock.timers.tick(10)
+  assert.equal(calls[1].options.signal.aborted, true)
+  const resumed = join()
+  const next = sockets[1]
+  next.accept()
+  next.quote(at + minute, 103)
+  assert.equal(resumed.messages.find(m => m.type === 'quote').partialStart, undefined)
+  assert.equal(calls.length, 3)
+  calls[2].resolve(response([row(at)]))
+  await setImmediate()
+  setTime(at + 2 * minute + 25_000)
+  next.quote(at + 2 * minute, 104)
+  assert.equal(calls.length, 3)
+})
+
+test('count distinct seconds, including late fills, and never close a minute by wall time', async t => {
+  for (const coverage of ['repeated', 'late fill', 'late correction']) {
+    const { calls, sockets, join, setTime } = harness(t)
+    join()
+    calls[0].resolve(response([row(at - minute)]))
+    await setImmediate()
+    const socket = sockets[0]
+    socket.accept()
+    if (coverage === 'repeated') {
+      for (let i = 0; i < 59; i++) socket.quote(at, 100)
+      setTime(at + 3 * minute)
+      socket.quote(at, 101)
+    } else {
+      for (let i = 0; i < 59; i++) socket.quote(at + i * 1000, 100)
+      // Give a late observation a chance to arrive before the batch is due.
+      setTime(at + 3 * minute - 1)
+      socket.quote(at + minute, 102)
+      socket.quote(coverage === 'late fill' ? at + 59_000 : at, 103)
+      setTime(at + 3 * minute)
+    }
+    assert.equal(calls.length, 1)
+    socket.quote(at + minute, 104)
+    assert.equal(calls.length, coverage === 'late fill' ? 1 : 2, coverage)
+  }
+})
+
+test('retire a valid omission and bound retries for a failed sparse batch, including rate limits', async t => {
+  for (const status of [200, 503, 429]) {
+    const { calls, sockets, join, setTime } = harness(t)
+    const viewer = join()
+    calls[0].resolve(response([row(at - minute)]))
+    await setImmediate()
+    const socket = sockets[0]
+    socket.accept()
+    socket.quote(at, 101)
+    setTime(at + minute)
+    socket.quote(at + minute, 102)
+    setTime(at + 3 * minute)
+    socket.quote(at + minute, 103)
+    assert.equal(calls.length, 2)
+    calls[1].resolve(status === 200 ? response([row(at - minute)]) : new Response(null, { status }))
+    await setImmediate()
+    const eligible = at + (status === 429 ? 8 : 6) * minute
+    setTime(eligible - 1)
+    socket.quote(at + 1000, 99)
+    assert.equal(calls.length, 2)
+    setTime(eligible)
+    socket.quote(at + minute, 105)
+    if (status !== 200) {
+      assert.equal(calls.length, 3)
+      calls[2].resolve(new Response(null, { status }))
+      await setImmediate()
+    }
+    setTime(at + 15 * minute)
+    socket.quote(at + 2000, 97)
+    socket.quote(at + minute, 108)
+    assert.equal(calls.length, status === 200 ? 2 : 3)
+    assert.equal(viewer.messages.at(-1).type, 'quote')
+  }
+})
+
+test('a warm cache can be fresh yet behind the first quote, with one final attempt after publication', async t => {
+  const { calls, sockets, join, stream, setTime } = harness(t)
+  const initial = join()
+  calls[0].resolve(response([row(at - minute)]))
+  await setImmediate()
+  stream.remove(initial)
+  setTime(at + minute)
+  const viewer = join()
+  assert.equal(viewer.messages[0].data.stale, false)
+  assert.equal(calls.length, 1)
+  const socket = sockets[1]
+  socket.accept()
+  fullMinute(socket, at + minute, 103)
+  assert.equal(calls.length, 2)
+  calls[1].resolve(response([row(at - minute)]))
+  await setImmediate()
+  setTime(at + 2 * minute)
+  fullMinute(socket, at + 2 * minute, 104)
+  assert.equal(calls.length, 2)
+  setTime(at + 3 * minute)
+  fullMinute(socket, at + 3 * minute, 105)
+  assert.equal(calls.length, 3)
+  calls[2].resolve(response([row(at - minute)]))
+  await setImmediate()
+  for (let i = 4; i <= 12; i++) {
+    setTime(at + i * minute)
+    fullMinute(socket, at + i * minute, 101)
+  }
+  assert.equal(calls.length, 3)
+  assert.deepEqual(viewer.messages.filter(message => message.type === 'minutes')
+    .map(message => message.data.bars.at(-1).startMs), [at - minute, at - minute, at - minute])
+})
+
+test('a live jump checks individual published minutes even when the history tail is newer', async t => {
+  for (const liveFirst of [true, false]) for (const complete of [true, false]) {
+    const { calls, sockets, join, setTime } = harness(t)
+    setTime(at + 3 * minute)
+    const viewer = join()
+    const socket = sockets[0]
+    socket.accept()
+    const publish = async () => {
+      const rows = [row(at - minute), row(at), row(at + 2 * minute)]
+      if (complete) rows.push(row(at + minute))
+      calls[0].resolve(response(rows))
+      await setImmediate()
+    }
+    if (!liveFirst) await publish()
+    socket.quote(at, 99)
+    fullMinute(socket, at + 3 * minute, 109)
+    if (liveFirst) await publish()
+    setTime(at + 4 * minute)
+    fullMinute(socket, at + 4 * minute, 110)
+    assert.equal(calls.length, complete ? 1 : 2)
+    if (!complete) {
+      calls[1].resolve(response([row(at + minute)]))
+      await setImmediate()
+      assert.deepEqual(viewer.messages.at(-1).data.bars.map(bar => bar.startMs),
+        [at - minute, at, at + minute, at + 2 * minute])
+    }
+    for (let i = 5; i <= 9; i++) {
+      setTime(at + i * minute)
+      fullMinute(socket, at + i * minute, 100)
+    }
+    assert.equal(calls.length, complete ? 1 : 2)
+  }
+})
+
+test('a skipped live minute can recover after a cold history failure, but complete minutes do not trigger retries', async t => {
+  for (const status of [503, 429]) {
+    const { calls, sockets, join, setTime } = harness(t)
+    const viewer = join()
+    calls[0].resolve(new Response(null, { status }))
+    await setImmediate()
+    const socket = sockets[0]
+    socket.accept()
+    fullMinute(socket, at, 100)
+    setTime(at + minute)
+    socket.quote(at, 99)
+    assert.equal(calls.length, 1)
+    for (let i = 3; i <= 9; i++) {
+      setTime(at + i * minute)
+      fullMinute(socket, at + i * minute, 98)
+      const eligible = status === 429 ? 5 : 3
+      assert.equal(calls.length, i < eligible ? 1 : 2)
+      if (i === eligible) {
+        calls[1].resolve(response([row(at + minute), row(at + 2 * minute)]))
+        await setImmediate()
+        assert.equal(viewer.messages.at(-1).type, 'minutes')
+        assert.deepEqual(viewer.messages.at(-1).data.bars.map(bar => bar.startMs),
+          [at + minute, at + 2 * minute])
+      }
+    }
+    assert.equal(viewer.messages.filter(message => message.type === 'snapshot').length, 1)
+  }
+})
+
+test('retain a pending gap across detach and reconnect, but late live evidence cancels an unnecessary repair', async t => {
+  for (const late of [true, false]) {
+    const { calls, sockets, join, stream, setTime } = harness(t)
+    const first = join()
+    calls[0].resolve(response([row(at - minute)]))
+    await setImmediate()
+    sockets[0].accept()
+    sockets[0].quote(at, 100)
+    sockets[0].quote(at + 2 * minute, 103)
+    stream.remove(first)
+    setTime(at + 2 * minute)
+    const next = join()
+    const socket = sockets[1]
+    socket.accept()
+    if (late) socket.quote(at + minute, 101)
+    socket.quote(at + 2 * minute, 104)
+    assert.equal(calls.length, late ? 1 : 2)
+    if (!late) {
+      calls[1].resolve(response([row(at + minute)]))
+      await setImmediate()
+      assert.equal(next.messages.at(-1).data.bars.at(-1).startMs, at + minute)
+    }
+    const restored = next.messages.find(message => message.type === 'snapshot').data
+    assert.equal(restored.closedBeforeMs, at + 2 * minute)
+    assert.equal(restored.observed.some(bar => bar.startMs === at + minute), late)
+  }
+})
+
+test('coalesce a long live outage into a shared repair, respect rate limits and stop with the last viewer', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, sockets, join, stream, setTime } = harness(t, { historyIdleMs: 10 })
+  const first = join()
+  const second = join()
+  calls[0].resolve(response([row(at - minute)]))
+  await setImmediate()
+  const socket = sockets[0]
+  socket.accept()
+  socket.quote(at, 100)
+  setTime(at + 75 * minute)
+  socket.quote(at + 75 * minute, 90)
+  assert.equal(calls.length, 2)
+  calls[1].resolve(new Response(null, { status: 429 }))
+  await setImmediate()
+  for (let i = 76; i <= 79; i++) {
+    setTime(at + i * minute)
+    socket.quote(at + i * minute, 88)
+  }
+  assert.equal(calls.length, 2)
+  setTime(at + 80 * minute)
+  socket.quote(at + 80 * minute, 94)
+  assert.equal(calls.length, 3)
+  stream.remove(first)
+  stream.remove(second)
+  t.mock.timers.tick(10)
+  assert.equal(calls[2].options.signal.aborted, true)
+  calls[2].resolve(response([row(at + 79 * minute)]))
+  await setImmediate()
+  assert.equal(first.messages.at(-1).type, 'event')
+  assert.equal(second.messages.at(-1).type, 'event')
+  assert.equal(calls.length, 3)
+})
+
+test('abandoning an early or final repair preserves the gap and permits just one prompt replacement', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const final of [false, true]) {
+    const { calls, sockets, join, setTime, stream } = harness(t, { historyIdleMs: 10 })
+    let viewer = join()
+    calls[0].resolve(response([row(at - minute)]))
+    await setImmediate()
+    const socket = sockets[0]
+    socket.accept()
+    setTime(at + (final ? 2 : 1) * minute)
+    socket.quote(at + minute, 100)
+    assert.equal(calls.length, 2)
+    if (final) {
+      // A later published price keeps the cache fresh while the hole remains.
+      calls[1].resolve(response([row(at + minute)]))
+      await setImmediate()
+      setTime(at + 3 * minute)
+      socket.quote(at + minute, 101)
+      assert.equal(calls.length, 3)
+    }
+    const initial = calls.length
+    for (let attempt = 0; attempt < 2; attempt++) {
+      stream.remove(viewer)
+      t.mock.timers.tick(10)
+      assert.equal(calls.at(-1).options.signal.aborted, true)
+      viewer = join()
+      assert.equal(viewer.messages[0].data.stale, false)
+      assert.equal(calls.length, initial + attempt)
+      sockets.at(-1).accept()
+      sockets.at(-1).quote(at + minute, 102)
+      assert.equal(calls.length, initial + 1)
+    }
+    setTime(at + (final ? 4 : 2) * minute)
+    sockets.at(-1).quote(at + 2 * minute, 103)
+    assert.equal(calls.length, initial + 2)
+    calls.at(-1).resolve(response([row(at)]))
+    await setImmediate()
+    assert.ok(viewer.messages.at(-1).data.bars.some(bar => bar.startMs === at))
+  }
 })
 
 test('use a publication allowance, then share stale cache and refresh once on the next join', async t => {

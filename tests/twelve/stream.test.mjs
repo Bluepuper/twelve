@@ -39,17 +39,20 @@ function setup(t) {
 }
 
 test('one subscription across peers, wait for explicit acknowledgement, then share the same history', t => {
+  const start = 1_710_000_000_125
+  t.mock.timers.enable({ apis: ['Date'], now: start })
   const { sockets, stream, a, first } = setup(t)
   assert.deepEqual(first.sent, [{ action: 'subscribe', params: { symbols: 'BTC/USD' } }])
   first.receive(tick(0, 78_000.125))
   assert.deepEqual(a.messages, [])
+  t.mock.timers.tick(1000)
   first.receive(ok)
-  assert.deepEqual(a.messages, [{ type: 'quote', price: 78_000.13, timestampMs: 1_710_000_000_000 }])
+  assert.deepEqual(a.messages, [{ type: 'quote', price: 78_000.13, timestampMs: 1_710_000_000_000, receivedMs: start }])
   first.receive(tick(1, 78_000))
   const b = peer()
   stream.add(b)
   assert.equal(sockets.length, 1)
-  assert.deepEqual(b.messages, a.messages.slice(-2))
+  assert.deepEqual(b.messages, [{ ...a.messages.at(-2), cached: true }, a.messages.at(-1)])
   assert.equal(b.messages[1].type, 'snapshot')
   assert.equal(b.messages[1].data.slots[0].volume, 1)
   assert.ok(!JSON.stringify(b.messages).includes(key))
@@ -61,6 +64,39 @@ test('one subscription across peers, wait for explicit acknowledgement, then sha
   stream.remove(b)
   stream.remove(b)
   assert.equal(first.closed, 1)
+})
+
+test('cached and reconnect previews keep the open provider candle and original receipt time', t => {
+  const stamp = 1_710_000_000_000
+  t.mock.timers.enable({ apis: ['Date'], now: stamp + 500 })
+  const { sockets, stream, a, first } = setup(t)
+  first.receive(ok)
+  for (const price of [100, 105, 99, 103]) {
+    first.receive({ ...tick(0, price), receivedMs: 1, pending: { open: 1 } })
+    t.mock.timers.tick(1000)
+  }
+  assert.deepEqual(a.messages.map(m => m.receivedMs), [500, 1500, 2500, 3500].map(ms => stamp + ms))
+  assert.ok(a.messages.every(m => m.type === 'quote' && !('pending' in m) && m.timestampMs === stamp))
+  const warm = peer()
+  stream.add(warm)
+  const pending = { startMs: stamp, open: 100, high: 105, low: 99, close: 103, volume: 4 }
+  assert.deepEqual(warm.messages, [{ ...a.messages.at(-1), pending, cached: true }])
+  stream.remove(a)
+  stream.remove(warm)
+  const resumed = peer()
+  stream.add(resumed)
+  const second = sockets.at(-1)
+  second.onopen()
+  second.receive(ok)
+  second.receive(tick(0, 104))
+  const updated = { ...pending, close: 104, volume: 5 }
+  assert.deepEqual(resumed.messages, [{
+    type: 'quote', timestampMs: stamp, receivedMs: stamp + 4500, price: 104, pending: updated,
+  }])
+  second.receive(tick(60, 106))
+  const { slots } = resumed.messages.at(-1).data
+  assert.deepEqual(slots[0], updated)
+  assert.equal(slots.filter(s => s.missing).length, 59)
 })
 
 test('upstream failure closes all clients, reconnect preserves history and ignores stale callbacks', t => {

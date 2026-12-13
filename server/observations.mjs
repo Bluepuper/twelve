@@ -20,11 +20,15 @@ export function readQuote({ symbol, timestamp, price }, now = Date.now()) {
   return { type: 'quote', timestampMs: timestamp * SECOND, price: rounded }
 }
 
-function observe(bar, startMs, price) {
+function observe(bar, startMs, price, partialStart) {
   // Volume here counts received quote messages, never units traded. There
   // is no exchange sequence or trade ID to establish a unique trade count.
-  if (!bar) return { startMs, open: price, high: price, low: price, close: price, volume: 1 }
-  return { startMs, open: bar.open, high: Math.max(bar.high, price),
+  if (!bar) {
+    const slot = { startMs, open: price, high: price, low: price, close: price, volume: 1 }
+    if (partialStart) slot.partialStart = true
+    return slot
+  }
+  return { ...bar, high: Math.max(bar.high, price),
     low: Math.min(bar.low, price), close: price, volume: bar.volume + 1 }
 }
 
@@ -43,7 +47,7 @@ export function createObservations() {
     if (!pending) {
       fromMs = t
       latest = quote
-      pending = observe(undefined, t, price)
+      pending = observe(undefined, t, price, quote.partialStart)
       return
     }
     if (t < fromMs) return
@@ -59,7 +63,7 @@ export function createObservations() {
       slot = observe(closed.get(t), t, price)
     } else {
       slot = pending
-      pending = observe(undefined, t, price)
+      pending = observe(undefined, t, price, quote.partialStart)
       const first = Math.max(fromMs, t - DAY)
       // Work is bounded by one day even after a long disconnect.
       for (let time = fromMs; time < Math.min(first, slot.startMs); time += SECOND) closed.delete(time)
@@ -86,5 +90,15 @@ export function createObservations() {
     return { ...range, slots }
   }
 
-  return { push, cursor, snapshot, latest: () => latest }
+  // A viewer joining partway through a repeated timestamp needs the whole
+  // pending candle. It is never included in the closed snapshot or cursor.
+  function preview() {
+    if (!pending || pending.volume === 1) return latest
+    const { partialStart, ...bar } = pending
+    const quote = { ...latest, pending: bar }
+    if (partialStart) quote.partialStart = true
+    return quote
+  }
+
+  return { push, cursor, snapshot, preview, latest: () => latest }
 }

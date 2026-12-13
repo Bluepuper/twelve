@@ -27,23 +27,31 @@ Set `TWELVE_DATA_API_KEY` as a Production environment variable in the Vercel pro
 
 The first viewer starts one [time series request](https://twelvedata.com/docs/market-data/time-series) and one [price subscription](https://twelvedata.com/docs/websocket/websocket-getting-started) in parallel. The chart draws the latest 24 hours of closed minutes as soon as they arrive. In the [measured run](evidence/history/README.md), 57 candles appeared in **2.346 s cold** and **77 ms warm**, before the first quote on either page.
 
-**Choose a candle interval.** Use the **1m**, **5m** and **15m** shortcuts. Open **More** for **1s, 5s, 10s, 15s, 30s, 3m, 30m, 1h, 2h and 4h**. Switching intervals keeps your pinned candle and measured range.
+**Choose a candle interval.** The chart starts at **1m**. Use the **1m**, **5m** and **15m** shortcuts, or open **More** to see all intervals. **Historical + live** covers 1m, 3m, 5m, 15m, 30m, 1h, 2h and 4h. **Live only** covers 1s, 5s, 10s, 15s and 30s. Switching intervals keeps your pinned candle and measured range.
 
-**Second-by-second charts** use up to one day of recorded quotes. Candles appear once the first observed second closes. Gaps remain where no prices were observed because published minutes cannot supply individual seconds.
+**Live quotes only** appears above the chart for intervals under one minute. Candles group prices by the time they reach the server. If three prices share a provider timestamp but arrive in three different seconds, the 1s chart shows three candles. Seconds without a quote stay empty. [Twelve Data's HTTP candles](https://twelvedata.com/docs/market-data/time-series) start at one minute, so earlier second prices cannot be reconstructed on reload. Arrival times cannot establish trade order.
 
 **Explore older prices.** On minute and hour charts, drag the chart to the right, scroll horizontally toward earlier times or press Page Up. Near the oldest candle the chart loads the preceding 24 hours automatically, keeping your position and zoom. Continue panning as far back as the provider has data. All minute and hour intervals reuse the same minutes. **Go live** returns to the latest prices. The chart shows up to one day at a time.
 
-**Last quote** shows the latest BTC/USD price and its provider timestamp. The price can change several times at the same timestamp. Only a later timestamp closes a second. The chart rounds prices to cents and counts received quotes. Live coverage remains unverified.
+**Last quote** and the right-axis price marker update together, including when the price changes at the same provider timestamp. The time under the price shows the provider timestamp in your selected time zone. The **Forming** candle updates with each quote. A later provider timestamp closes the previous observation. The chart rounds prices to cents and counts received quotes. Live coverage remains unverified.
 
 **Choose a time zone.** Open the selector at the bottom right of the plot. UTC is the default. Choose a fixed offset or **Local** to use your device’s current UTC offset. The chart and **Last quote** update immediately, and the demo remembers your choice after reload. Candles and measured ranges keep their UTC boundaries.
 
 **Sparse quotes** means a closed candle has prices but some seconds are unobserved. Even 60 quotes can share a single timestamp. **History** and **Mixed** candles include published minute prices, which have no quote count. The chart shows a dash for that field. An amber underline marks missing minutes within a priced candle. Stripes mark a gap with no prices.
 
+**Partial start** and an amber diamond mean the feed joined a minute already in progress. The first price received can differ from the previous candle’s close. The open stays provisional until published prices or enough observations establish the opening price. A measured return that depends on this open stays unavailable in the meantime.
+
 ### History requests and recovery
 
 The server requests 1,441 one-minute UTC rows to allow for a forming candle or an overlapping page boundary. It keeps up to 1,440 distinct closed minutes per page and ignores trade volume. The key travels in the [authorization header](https://twelvedata.com/docs/introduction/libraries) to a fixed destination. Redirects are rejected. Without a key the local server makes no provider requests.
 
-Tabs share the request, cache and live subscription. On a join, the server sends usable cached prices immediately. It allows [two minutes for publication](https://support.twelvedata.com/en/articles/5203307-data-delays) before marking older results stale and refreshing on demand. A fresh join or timeframe change costs zero additional REST requests. There is no polling.
+Tabs share the request, cache and live subscription. On a join, the server sends usable cached prices immediately. It allows [two minutes for publication](https://support.twelvedata.com/en/articles/5203307-data-delays) before marking older results stale and refreshing on demand. A fresh join or timeframe change alone costs zero additional REST requests.
+
+If history ends at 12:01 UTC and quotes start at 12:03, the chart leaves 12:02 striped until prices arrive. The next quote after the request cooldown triggers a shared history refresh. If the minute is still missing, the server can try once more after the publication window.
+
+When the feed starts partway through a minute, the server gives that minute priority. Once the minute closes and a quote from a later minute arrives, the next eligible quote triggers one shared refresh. For example, if the initial request started at 14:08:25 UTC, the earliest refresh is 14:09:25 UTC. The chart replaces the entire candle with the published prices when available.
+
+For other sparse minutes and any partial start still awaiting prices, the server waits two minutes after close for publication, then requests prices in batches at least three minutes apart. The same request can repair several candles for all viewers on the instance. A fully observed minute needs no repair. The chart keeps the observed prices if published prices are unavailable.
 
 All provider history requests have an eight-second deadline and a 512 KiB limit. The latest day has a one-minute cooldown, extended to five minutes on rate limiting. The last departure closes the upstream socket. Pending initial history has a one-second grace period for reloads, with one early replacement per minute after cancellation.
 
@@ -102,6 +110,8 @@ Both live checks use the configured key. Disconnect live viewers and run the che
 ## Use the chart library
 
 The chart uses UTC milliseconds and half-open time ranges. Each call to `setSeries` creates a new input handle. Call `input.setHistory(snapshot)` once per handle for the closed observation stream, then `input.push(event)` for contiguous updates. Optional `input.setMinutes({ symbol, bars, stale })` accepts closed minute OHLC before or after the snapshot and can refresh independently. Pair `onHistoryEdge` with `input.setMinutePage(beforeMs, page)` to [page through history](docs/engine.md#paging-through-history). Both minute inputs leave the live cursor, status and retries alone. Rebinding the same series preserves the view, range and pin. See the [demo host](demo/quotes.js).
+
+With `quoteStream: true`, call `input.previewQuote({ timestampMs, price })` for immediate updates. Supply the optional `receivedMs` to group sub-minute candles by server arrival. Previews leave the accepted history, measurements and live connection status unchanged. [Quote preview contract](docs/engine.md#quote-previews)
 
 The demo sets `showLevelComparison: false` to show observations and gaps in the candle inspector. Omit this option to include the library’s two-price comparison controls. [Inspection API](docs/engine.md#aggregation-and-inspections)
 

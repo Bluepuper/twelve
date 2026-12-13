@@ -80,13 +80,14 @@
 }
 .wc-segment { border-radius: 10px; padding: 3px; background: #f3f5f9; color: var(--wc-muted); }
 .wc-segment .wc-btn { min-height: 29px; padding: 0 12px; border-radius: 8px; }
-.wc-segment :is(button, .wc-timeframe-menu):hover:enabled { background-color: #e5ebf6; color: var(--wc-ink); }
-.wc-segment :is(button[aria-pressed=true], .wc-timeframe-menu.wc-selected) {
+.wc-segment :is(button, .wc-timeframe-menu):hover:enabled,
+.wc-timeframe-menu:hover:enabled + .wc-timeframe-value { background-color: #e5ebf6; color: var(--wc-ink); }
+.wc-segment :is(button[aria-pressed=true], .wc-timeframe-menu.wc-selected, .wc-timeframe-value.wc-selected) {
   background-color: white;
   color: var(--wc-blue-text);
   box-shadow: 0 1px 4px #2337621c, 0 0 0 1px #23376209;
 }
-.wc-chart .wc-timeframe-menu {
+.wc-chart :is(.wc-timeframe-menu, .wc-timeframe-value) {
   appearance: none;
   min-height: 29px;
   width: 63px;
@@ -99,6 +100,18 @@
   font-size: 13px;
   font-weight: 600;
 }
+/* Keep the native value for keyboard navigation even when a shortcut supplies the visible label. */
+.wc-timeframe-control { position: relative; min-width: 63px; }
+.wc-chart .wc-timeframe-value { display: flex; align-items: center; width: 100%; box-sizing: border-box; }
+.wc-chart .wc-timeframe-control > .wc-timeframe-menu {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.wc-timeframe-menu:focus-visible + .wc-timeframe-value { outline: 3px solid var(--wc-blue); outline-offset: 2px; }
+.wc-timeframe-menu:disabled + .wc-timeframe-value { opacity: .45; }
 /* The native select covers the compact offset. Its menu retains the full Local label. */
 .wc-zone-control {
   position: absolute;
@@ -222,6 +235,8 @@
 }
 .wc-key { margin-left: auto; display: flex; gap: 18px; font-size: 12px; }
 .wc-quotes .wc-prompt { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.wc-prompt .wc-partial-start { display: flex; align-items: center; gap: 9px; color: #8a5405; }
+.wc-partial-start::before { content: ""; flex: 0 0 6px; height: 6px; transform: rotate(45deg); background: #a35b00; }
 .wc-key span { display: inline-flex; align-items: center; gap: 7px; }
 .wc-key span::before { content: ""; width: 17px; border-bottom: 3px solid #bd730b; }
 .wc-key span + span::before {
@@ -860,7 +875,7 @@
 }
 @media (pointer: coarse) {
   .wc-range-panel .wc-btn:enabled { min-height: 40px; }
-  .wc-chart .wc-timeframe-menu { min-height: 40px; }
+  .wc-chart :is(.wc-timeframe-menu, .wc-timeframe-value) { min-height: 40px; }
   .wc-zone-control { bottom: 2px; }
   .wc-zone-value { height: 33px; }
   .wc-breakout-navigation { --wc-breakout-step-size: 44px; }
@@ -871,6 +886,7 @@
 }
 @media (forced-colors: active) {
   .wc-chart .wc-timeframe-menu { appearance: auto; background: Canvas; padding-inline-end: 8px; }
+  .wc-chart .wc-timeframe-value { forced-color-adjust: none; background-color: Canvas; color: CanvasText; }
   .wc-breakout-switch::after { background: ButtonText; border-color: ButtonText; forced-color-adjust: none; }
   .wc-breakout-metrics > div:nth-child(2) .wc-breakout-marker { background: CanvasText; forced-color-adjust: none; }
 }

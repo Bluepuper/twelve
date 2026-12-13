@@ -3,10 +3,11 @@ import { capture, captureSnapshot, Changes, observationChange } from './changes.
 import { Data, DAY, DURATIONS, priceFromTicks, ticks, validSeries, type Update } from './data.js'
 import { copyInspection, readEvidence, reevaluate, refresh, validateLevels } from './inspections.js'
 import { boundary, copyRange, measure, MINUTE, readCandle } from './measure.js'
+import { QuotePreview } from './quote-preview.js'
 import { clampView, groupStart, zoomView } from './scales.js'
 import type {
   BreakoutDirection, BreakoutSummary, Bucket, CandleSummary, ChartOptions, Detail, Inspection, Range, RangeReason, RangeSummary,
-  Series, SeriesInput, Status, Viewport,
+  QuoteInput, Series, Status, Viewport,
 } from './types.js'
 
 function validateTimeframe(ms: number, series: Series | null): void {
@@ -17,10 +18,11 @@ function validateTimeframe(ms: number, series: Series | null): void {
 
 // A host can retain any individual callback indefinitely. Invalidating a
 // connection must also sever that callback's reference to the chart owner.
-function connection(delegate: SeriesInput | null) {
-  const input: SeriesInput = {
+function connection(delegate: QuoteInput | null) {
+  const input: QuoteInput = {
     setHistory: snapshot => delegate?.setHistory(snapshot) ?? false,
     setMinutes: history => delegate?.setMinutes(history) ?? false,
+    previewQuote: quote => delegate?.previewQuote(quote) ?? false,
     setMinutePage: (beforeMs, page) => delegate?.setMinutePage(beforeMs, page) ?? 'rejected',
     push: event => delegate?.push(event),
     disconnected: () => delegate?.disconnected(),
@@ -34,6 +36,7 @@ export class ChartState {
   #changed: () => void
   #revoke?: () => void
   #data: Data | null = null
+  #preview?: QuotePreview
   #status: Status = { state: 'loading' }
   #timeframeMs: number
   #view: Viewport
@@ -63,7 +66,11 @@ export class ChartState {
 
   get series(): Series | null { return this.#data?.series ?? null }
   get status(): Status { return this.#status }
-  get viewport(): Viewport { return this.#view }
+  // Following a pending price is a projection. Keep the accepted position
+  // intact so discarding a rejected connection cannot move the stale view.
+  get viewport(): Viewport {
+    return this.previewing && this.#view.following ? this.#clamp(this.#view, undefined, true) : this.#view
+  }
   get timeframeMs(): number { return this.#timeframeMs }
   get detail(): Detail | null { return this.#detail }
   get frontierMs(): number | null { return this.#data?.cursor?.closedBeforeMs ?? null }
@@ -71,20 +78,34 @@ export class ChartState {
   // chart is showing only retained observations or waiting for its first one.
   get minuteFrontierMs(): number | null { return this.#data?.displayFrontierMs ?? null }
   get minuteFirstMs(): number | null { return this.#data?.displayFirstMs ?? null }
-  get displayFrontierMs(): number | null {
+  get #acceptedEndMs(): number | null {
     if (this.#timeframeMs >= MINUTE) return this.minuteFrontierMs
     return this.liveFirstMs === this.frontierMs ? null : this.frontierMs
   }
+  get receiptTime(): boolean { return this.#timeframeMs < MINUTE && !!this.#preview?.receiptTime }
+  get displayFrontierMs(): number | null { return this.#displayEnd(true) }
+  #displayEnd(exclusive: boolean): number | null {
+    const last = this.#preview?.last(this.#timeframeMs)
+    if (last == null) return this.#acceptedEndMs
+    // Keyboard navigation needs an exclusive end. Follow the instant itself
+    // so a receipt at xx:59.999 never scrolls into the next minute early.
+    const end = exclusive ? last + 1 : last
+    return this.receiptTime ? end : Math.max(this.#acceptedEndMs ?? -Infinity, end)
+  }
   get firstMs(): number | null {
-    if (this.#timeframeMs >= MINUTE) return this.minuteFirstMs
-    return this.liveFirstMs === this.frontierMs ? null : this.liveFirstMs
+    const accepted = this.#timeframeMs >= MINUTE ? this.minuteFirstMs
+      : this.receiptTime || this.liveFirstMs === this.frontierMs ? null : this.liveFirstMs
+    return accepted ?? this.#preview?.first(this.#timeframeMs) ?? null
   }
   get liveFirstMs(): number | null { return this.#data?.firstMs ?? null }
+  get previewing(): boolean { return this.#preview?.last(this.#timeframeMs) != null }
   get lastPrice(): number | null {
+    if (this.previewing) return this.#preview!.price
     return (this.#timeframeMs < MINUTE ? this.#data?.liveLastPrice : this.#data?.lastPrice) ?? null
   }
   get lastPriceMs(): number | null {
-    return (this.#timeframeMs < MINUTE ? this.#data?.liveLastPriceMs : this.#data?.lastPriceMs) ?? null
+    return this.#preview?.last(this.#timeframeMs)
+      ?? (this.#timeframeMs < MINUTE ? this.#data?.liveLastPriceMs : this.#data?.lastPriceMs) ?? null
   }
   get range(): RangeSummary | null { return this.#range }
   get rangeDraftMs(): number | null { return this.#rangeDraftMs }
@@ -101,21 +122,31 @@ export class ChartState {
   get canPin(): boolean {
     const detail = this.#detail
     const first = this.firstMs
-    if (!detail || detail.seen || !detail.now.bar || first === null) return false
+    if (!detail || detail.seen || !detail.now.bar || first === null || this.receiptTime) return false
     const bucket = this.#data?.bucket(detail.startMs, detail.endMs - detail.startMs)
     return !!bucket?.bar && !bucket.history && first <= this.#coveredFromMs
   }
 
-  setSeries(series: Series): SeriesInput {
+  #clearPreview(): void {
+    if (!this.#preview) return
+    this.#preview.disconnect()
+    if (!this.#preview.receiptTime) this.#preview = undefined
+    this.#candleCache = undefined
+  }
+
+  setSeries(series: Series): QuoteInput {
     if (this.#destroyed) throw new Error('Chart destroyed.')
     if (!validSeries(series, this.#timeframeMs)) throw new RangeError('Invalid symbol, base interval or tick size.')
     this.#revoke?.()
+    this.#clearPreview()
     const previous = this.series
     const same = previous && previous.symbol === series.symbol
       && previous.tickSize === series.tickSize && previous.baseMs === series.baseMs
+    const recovering = !!same && (this.frontierMs !== null || !!this.#preview?.receiptTime)
     const removed = !same && !!this.#detail?.seen
     const rangeRemoved = !same && this.#range !== null
     if (!same) {
+      this.#preview = undefined
       this.#data = new Data(series, this.#options.quoteStream === true, !!this.#options.onHistoryEdge)
       this.#changes = new Changes()
       this.#selectedMs = this.#rangeDraftMs = null
@@ -137,12 +168,14 @@ export class ChartState {
       if (!valid()) return
       active = false
       this.#revoke?.()
+      this.#clearPreview()
       this.#status = { state: 'stale' }
       this.#changed()
       if (current()) this.#options.onStatus?.({ state: 'stale' })
       if (current()) this.#options.onResync?.()
     }
     const publish = (update: Update, history: boolean, prior: ReturnType<typeof capture>, oldEnd: number | null) => {
+      this.#preview?.closeBefore(this.frontierMs!)
       this.#status = { state: 'live' }
       this.#earliestMs = Math.min(this.#earliestMs, this.minuteFirstMs!)
       this.#changes.commit(this.#data!, prior, history && oldEnd !== null ? 'recovery' : 'stream')
@@ -167,6 +200,20 @@ export class ChartState {
         if (!update) { stale(); return false }
         ready = true
         publish(update, true, prior, oldEnd)
+        return true
+      },
+      previewQuote: quote => {
+        if (!valid() || !this.#options.quoteStream) return false
+        const receipts = this.receiptTime
+        const preview = this.#preview ?? new QuotePreview(this.#data!)
+        if (!preview.push(quote, recovering && !ready)) return false
+        this.#preview = preview
+        if (receipts !== this.receiptTime && !this.#detail?.seen) {
+          this.#selectedMs = null
+          this.#detail = null
+        }
+        this.#candleCache = undefined
+        this.#changed()
         return true
       },
       setMinutes: history => {
@@ -387,7 +434,9 @@ export class ChartState {
   }
 
   candleAt(startMs: number): CandleSummary | null {
-    return this.#readCandle(startMs, this.#timeframeMs)
+    if (!this.#data) return null
+    return readCandle(this.#data, startMs, this.#timeframeMs, !!this.#options.quoteStream, this.#earliestMs,
+      this.receiptTime ? null : this.#changes.get(startMs, this.#timeframeMs), this.#preview)
   }
 
   selectCandle(startMs: number): void {
@@ -404,12 +453,12 @@ export class ChartState {
   }
 
   bucket(startMs: number, duration = this.#timeframeMs): Bucket | null {
-    return this.#data?.bucket(startMs, duration) ?? null
+    return (this.#preview ?? this.#data)?.bucket(startMs, duration) ?? null
   }
 
   visible(overscan = 1): Bucket[] {
     if (this.displayFrontierMs === null) return []
-    const { leftMs, spanMs } = this.#view
+    const { leftMs, spanMs } = this.viewport
     const duration = this.#timeframeMs
     const padding = overscan > 0 ? duration : 0
     const start = groupStart(leftMs, duration) - padding
@@ -426,6 +475,7 @@ export class ChartState {
       if (startMs !== this.#detail.startMs) throw new RangeError('Release this pin before selecting another candle.')
       this.setLevels(upper, lower)
     } else {
+      if (this.receiptTime) throw new RangeError('Receipt times cannot establish provider order.')
       const group = this.bucket(startMs)
       if (group?.history) throw new RangeError('This candle has minute history without second-level evidence.')
       const live = this.#data?.liveBucket(startMs, this.#timeframeMs)
@@ -512,22 +562,27 @@ export class ChartState {
     return this.#timeframeMs < MINUTE ? 1_440 * this.#timeframeMs : DAY + 3 * this.#timeframeMs
   }
 
-  #windowAt(anchor: number) {
-    return this.#timeframeMs < MINUTE
-      ? { first: this.liveFirstMs!, end: this.frontierMs! } : this.#data!.windowAt(anchor)
+  #windowAt(anchor: number, preview = true) {
+    const end = preview ? this.#displayEnd(false)! : this.#acceptedEndMs!
+    if (this.#timeframeMs < MINUTE || this.minuteFrontierMs === null) {
+      return { first: preview ? this.firstMs! : this.liveFirstMs!, end }
+    }
+    const window = this.#data!.windowAt(anchor)
+    if (preview && window.end === this.minuteFrontierMs) window.end = end
+    return window
   }
 
-  #clamp(view: Viewport, anchor = view.leftMs + view.spanMs / 2): Viewport {
-    const frontier = this.displayFrontierMs
+  #clamp(view: Viewport, anchor = view.leftMs + view.spanMs / 2, preview = !view.following): Viewport {
+    const frontier = preview ? this.#displayEnd(false) : this.#acceptedEndMs
     if (frontier === null) return view
-    const { first, end } = this.#windowAt(view.following ? frontier : anchor)
+    const { first, end } = this.#windowAt(view.following ? frontier : anchor, preview)
     const tf = this.#timeframeMs
     let { spanMs } = view
     if (tf < MINUTE && view.following) {
       // A delayed next quote can close one observation followed by a long
       // gap. Widen only until the user's requested span has a price again.
       spanMs = this.#secondsZoomMs ?? this.#initialCount * tf
-      const last = this.lastPriceMs
+      const last = preview ? this.lastPriceMs : this.#data!.liveLastPriceMs
       if (this.#options.quoteStream && last !== null) {
         spanMs = Math.max(spanMs, groupStart(frontier, tf) + 3 * tf - groupStart(last, tf))
       }
@@ -547,7 +602,7 @@ export class ChartState {
   setTimeframe(ms: number): void {
     if (this.#destroyed || ms === this.#timeframeMs) return
     validateTimeframe(ms, this.series)
-    const { leftMs, spanMs, following } = this.#view
+    const { leftMs, spanMs, following } = this.viewport
     // Keep ordinary minute switches anchored to the same UTC window. Refit
     // for seconds and for large changes to or from a 30m or longer chart.
     const refit = this.#timeframeMs < MINUTE || ms < MINUTE
@@ -569,7 +624,7 @@ export class ChartState {
   pan(dx: number, width: number): void {
     if (!Number.isFinite(dx) || !Number.isFinite(width) || width <= 0 || this.displayFrontierMs === null) return
     this.#initialFit = false
-    const { leftMs, spanMs } = this.#view
+    const { leftMs, spanMs } = this.viewport
     this.#view = this.#clamp({ leftMs: leftMs - dx * spanMs / width, spanMs, following: false }, leftMs + spanMs / 2)
     this.#changed()
     if (dx !== 0) this.requestHistory(dx > 0)
@@ -578,10 +633,11 @@ export class ChartState {
   zoom(oldX: number, newX: number, factor: number, width: number): void {
     if (![oldX, newX, factor, width].every(Number.isFinite) || factor <= 0 || width <= 0 || this.displayFrontierMs === null) return
     this.#initialFit = false
-    const { leftMs, spanMs } = this.#view
+    const view = this.viewport
+    const { leftMs, spanMs } = view
     const { first, end } = this.#windowAt(leftMs + spanMs / 2)
     const capped = Math.min(factor, this.#maxSpan() / spanMs)
-    this.#view = zoomView(this.#view, this.#timeframeMs, first, end, oldX, newX, capped, width)
+    this.#view = zoomView(view, this.#timeframeMs, first, end, oldX, newX, capped, width)
     if (this.#timeframeMs < MINUTE) this.#secondsZoomMs = this.#view.spanMs
     this.#changed()
     if (factor > 1 || oldX !== newX) this.requestHistory(newX >= oldX)
@@ -590,14 +646,14 @@ export class ChartState {
   // Navigation is the only trigger. On the way back, request the page
   // ending one day after the loaded edge, or at the next resident region.
   requestHistory(earlier: boolean): void {
-    if (this.#timeframeMs < MINUTE || !this.#options.onHistoryEdge || this.displayFrontierMs === null
+    if (this.#timeframeMs < MINUTE || !this.#options.onHistoryEdge || this.minuteFrontierMs === null
       || MINUTE % this.series!.baseMs) return
     const { leftMs, spanMs } = this.#view
     const { first, end } = this.#data!.windowAt(leftMs + spanMs / 2)
     const margin = Math.min(spanMs / 4, DAY / 12)
     if (earlier && leftMs - groupStart(first, this.#timeframeMs) <= margin) {
       this.#options.onHistoryEdge(this.#data!.pages.boundary(first), 'left')
-    } else if (!earlier && end < this.displayFrontierMs && end - leftMs - spanMs <= margin) {
+    } else if (!earlier && end < this.minuteFrontierMs && end - leftMs - spanMs <= margin) {
       this.#options.onHistoryEdge(end + DAY, 'right')
     }
   }
@@ -605,7 +661,7 @@ export class ChartState {
   locate(ms: number): void {
     if (!Number.isFinite(ms) || this.displayFrontierMs === null) return
     this.#initialFit = false
-    const { spanMs } = this.#view
+    const { spanMs } = this.viewport
     this.#view = this.#clamp({ leftMs: ms - spanMs / 2, spanMs, following: false })
     this.#changed()
   }
@@ -626,6 +682,7 @@ export class ChartState {
     finally {
       this.#options = { timeframeMs: this.#timeframeMs }
       this.#changed = () => {}
+      this.#preview = undefined
       this.#data = null
       this.#changes = new Changes()
       this.#range = this.#detail = null

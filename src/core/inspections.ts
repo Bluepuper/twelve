@@ -1,4 +1,6 @@
 import { priceFromTicks, ticks, type Data } from './data.js'
+import { MINUTE } from './measure.js'
+import { groupStart } from './scales.js'
 import type { Change, Detail, Evidence, Hit, Inspection, Slot } from './types.js'
 
 export function validateLevels(upper: number, lower: number, open: number, tickSize: number): void {
@@ -27,6 +29,9 @@ function evaluate(slots: readonly Slot[], upper: number, lower: number, tickSize
   for (const slot of slots) {
     if ('missing' in slot) { gap = true; continue }
     if ('empty' in slot) continue
+    // The provider can label all prices from a mid-minute join with :00.
+    // An earlier crossing cannot be excluded from those prices alone.
+    if (slot.partialStart) gap = true
     if (!foundOpen) {
       provisionalOpen = gap
       foundOpen = true
@@ -69,7 +74,13 @@ export function readEvidence(data: Data, startMs: number, endMs: number, upper: 
   const { baseMs, tickSize } = data.series
   for (let t = startMs; t < endMs; t += baseMs) {
     // A truncated left boundary is unavailable coverage, never verified empty.
-    slots.push(data.read(t) ?? { startMs: t, missing: true })
+    const slot = data.read(t) ?? { startMs: t, missing: true }
+    // Store the flag as it applied to this copy of the evidence. A late
+    // earlier price or complete coverage can resolve it, history cannot.
+    if ('open' in slot && slot.partialStart && !data.liveBucket(groupStart(t, MINUTE), MINUTE)?.partialStart) {
+      delete slot.partialStart
+    }
+    slots.push(slot)
   }
   const bar = data.liveBucket(startMs, endMs - startMs)?.bar
   return {

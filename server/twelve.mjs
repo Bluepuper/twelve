@@ -2,6 +2,7 @@ import { createHistory } from './history.mjs'
 import { createObservations, readQuote, SYMBOL } from './observations.mjs'
 
 const ENDPOINT = 'wss://ws.twelvedata.com/v1/quotes/price'
+const MINUTE = 60_000
 const subscribe = JSON.stringify({ action: 'subscribe', params: { symbols: SYMBOL } })
 const heartbeat = JSON.stringify({ action: 'heartbeat' })
 
@@ -92,12 +93,28 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
   function publish(quote) {
     watchPrices()
     const previous = observations.latest()
+    // A minute-stamped price received halfway through the first minute
+    // cannot establish its open. A viewer joining an active relay, or a
+    // reconnect within an already recorded minute, is not a new start.
+    if (!hasPreview) {
+      const minute = Math.floor(quote.timestampMs / MINUTE) * MINUTE
+      if ((!previous || previous.timestampMs < minute)
+        && quote.receivedMs >= minute + 1000 && quote.receivedMs < minute + MINUTE) quote.partialStart = true
+    }
     const data = observations.push(quote)
-    if (quote === observations.latest()) {
+    const current = quote === observations.latest()
+    if (current || data) {
+      // A late quote fills a second only on its first observation. Later
+      // corrections and repeated previews change prices, not coverage.
+      const newSecond = current ? quote.timestampMs !== previous?.timestampMs : data.slot.volume === 1
+      history.observe(quote.timestampMs, newSecond, quote.partialStart)
+    }
+    if (current) {
       if (!previous || quote.timestampMs > previous.timestampMs) watchProgress()
       if (stalledAtMs !== undefined && quote.timestampMs > stalledAtMs) stalledAtMs = undefined
+      const preview = hasPreview ? quote : observations.preview()
       hasPreview = true
-      send(quote)
+      send(preview)
     }
     // On reconnect, wait for a current quote before advertising history.
     // Every subscriber receives one full snapshot before any mutations.
@@ -151,8 +168,12 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
         for (const quote of early) publish(quote)
         early.length = 0
       } else if (message?.event === 'price') {
-        const quote = readQuote(message, now())
+        // Keep the relay arrival time separate from the provider's clock.
+        // A queued quote or a cached preview retains its original arrival.
+        const receivedMs = now()
+        const quote = readQuote(message, receivedMs)
         if (!quote) return fail('provider')
+        quote.receivedMs = receivedMs
         if (subscribed) publish(quote)
         else if (early.length < 32) early.push(quote)
         else fail('provider')
@@ -175,7 +196,7 @@ export function createStream(apiKey, openSocket = (url, options) => new WebSocke
     }
     if (!socket) connect()
     else if (hasPreview) {
-      peer.send(observations.latest())
+      peer.send({ ...observations.preview(), cached: true })
       if (ready) peer.send(snapshot())
     }
   }

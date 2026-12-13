@@ -18,8 +18,9 @@ test('switch timeframes using real chart controls on desktop and phone', { timeo
   for (const width of [1366, 320]) await t.test(`${width} CSS px`, async t => {
     const subscribed = Promise.withResolvers()
     let historyFetches = 0
+    let now = minute
     const server = await startServer({
-      port: 0, apiKey: providerKey, now: () => minute,
+      port: 0, apiKey: providerKey, now: () => now,
       fetchHistory: async () => {
         historyFetches++
         return Response.json({
@@ -65,6 +66,10 @@ test('switch timeframes using real chart controls on desktop and phone', { timeo
     const upstream = await subscribed.promise
     const chart = page.locator('.wc-chart')
     const selector = chart.getByRole('combobox', { name: selectName })
+    const menuValue = chart.locator('.wc-timeframe-value')
+    const basis = page.locator('#quote-basis')
+    const notice = page.locator('#market-notice')
+    const secondsCopy = 'Candles use server arrival times. Historical seconds are unavailable, and gaps may occur.'
     const waitFrame = ms => chart.and(page.locator(`[data-timeframe-ms="${ms}"]`)).waitFor()
     const chooseQuick = label => touch ? button(page, label).tap() : button(page, label).press('Enter')
     const activeQuick = () => chart.locator('[data-action=timeframe][aria-pressed=true]').allTextContents()
@@ -73,13 +78,29 @@ test('switch timeframes using real chart controls on desktop and phone', { timeo
     const ink = await page.evaluateHandle(async () => (await import('/tests/acceptance/fixture.js')).observeInk())
     const initialHistoryRequests = historyRequests.length
     assert.deepEqual(await activeQuick(), ['1m'])
-    assert.equal(await selector.inputValue(), '')
-    assert.deepEqual(await selector.locator('option:enabled').allTextContents(),
-      ['1s', '5s', '10s', '15s', '30s', '3m', '30m', '1h', '2h', '4h'])
+    assert.equal(await selector.inputValue(), '60000')
+    assert.equal(await menuValue.innerText(), 'More')
+    assert.deepEqual(await selector.locator('optgroup').evaluateAll(groups => groups.map(group => [
+      group.label, [...group.querySelectorAll('option:enabled')].map(option => option.text),
+    ])), [
+      ['Historical + live', ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h']],
+      ['Live only', ['1s', '5s', '10s', '15s', '30s']],
+    ])
     if (!touch) {
       await button(page, '15m').focus()
       await page.keyboard.press('Tab')
       assert.ok(await selector.evaluate(control => control === document.activeElement))
+    }
+    for (const [ms, label, shortcut] of [
+      [60_000, 'More', '1m'], [180_000, '3m'], [300_000, 'More', '5m'],
+      [900_000, 'More', '15m'], [1_800_000, '30m'],
+    ]) {
+      if (!touch && ms === 180_000) await page.keyboard.press('3')
+      else await selector.selectOption(String(ms))
+      await waitFrame(ms)
+      assert.equal(await selector.inputValue(), String(ms))
+      assert.equal(await menuValue.innerText(), label)
+      assert.deepEqual(await activeQuick(), shortcut ? [shortcut] : [])
     }
     for (const ms of [1000, 5000]) {
       await selector.selectOption(String(ms))
@@ -87,31 +108,51 @@ test('switch timeframes using real chart controls on desktop and phone', { timeo
       assert.equal(await selector.inputValue(), String(ms))
       assert.deepEqual(await activeQuick(), [])
       assert.ok(await chart.locator('.wc-reading').isHidden(), 'minute-only prices cannot populate second candles')
+      assert.equal(await basis.innerText(), 'Live quotes only')
+      assert.equal(await notice.innerText(), secondsCopy)
     }
-    upstream.quote(5, 100)
-    upstream.quote(6, 103)
-    upstream.quote(11, 101)
+    // Provider time holds at :00. Only the relay's clock advances.
+    now = minute + 5300
+    upstream.quote(0, 100)
+    now = minute + 6100
+    upstream.quote(0, 103)
     await chart.locator('.wc-time').filter({ hasText: /^10:42:05 UTC$/ }).waitFor()
+    await chart.locator('.wc-reading b').nth(3).filter({ hasText: /^103\.00$/ }).waitFor()
+    assert.deepEqual(await chart.locator('.wc-reading b').allTextContents(),
+      ['100.00', '103.00', '100.00', '103.00', '2'])
+    assert.equal(await notice.innerText(), secondsCopy)
+    assert.match(await page.locator('#quote-time').innerText(), /10:42:00 UTC/)
     await selector.selectOption('1000')
     await waitFrame(1000)
     await chart.locator('.wc-time').filter({ hasText: /^10:42:06 UTC$/ }).waitFor()
     assert.equal(await chart.locator('.wc-reading b').nth(3).innerText(), '103.00')
+    assert.equal(await chart.locator('.wc-reading b').last().innerText(), '1')
     const plot = await ink.evaluate(read => read().main)
     assert.ok(plot.labels.some(label => label.text === '10:42:06'))
     labelsFit(plot, (await chart.locator('.wc-main').boundingBox()).width)
     await assertLayout(page)
     const menu = await selector.boundingBox()
+    assert.deepEqual(menu, await menuValue.boundingBox())
     const toolbar = await chart.locator('.wc-toolbar').boundingBox()
     assert.ok(menu.x >= toolbar.x && menu.x + menu.width <= toolbar.x + toolbar.width)
     if (touch) assert.ok(menu.height >= 40)
 
+    now = minute + 11_400
+    upstream.quote(0, 101)
+    await chart.locator('.wc-time').filter({ hasText: /^10:42:11 UTC$/ }).waitFor()
+    assert.equal(await chart.getAttribute('data-status'), 'loading')
     for (const [label, ms] of [['5m', 300_000], ['15m', 900_000], ['1m', 60_000]]) {
       await chooseQuick(label)
       await waitFrame(ms)
       assert.deepEqual(await activeQuick(), [label])
-      assert.equal(await selector.inputValue(), '')
+      assert.equal(await selector.inputValue(), String(ms))
+      assert.equal(await menuValue.innerText(), 'More')
+      assert.doesNotMatch(await notice.innerText(), /Historical seconds/)
     }
     await paint(page)
+    assert.deepEqual(await chart.locator('.wc-reading b').allTextContents(),
+      ['100.00', '103.00', '100.00', '101.00', '3'])
+    assert.match(await page.locator('#quote-basis').innerText(), /unverified coverage/i)
     assert.equal(historyFetches, 1)
     assert.equal(historyRequests.length, initialHistoryRequests)
     assert.equal(sockets.length, 1)
@@ -235,6 +276,8 @@ test('disabled timeframe options follow the series resolution', { timeout: 10_00
     return baseMs => { chart.setSeries({ symbol: 'FIXTURE', baseMs, tickSize: .01 }) }
   })
   const selector = page.getByRole('combobox', { name: selectName })
+  assert.equal(await selector.locator('optgroup').count(), 0)
+  assert.equal(await selector.inputValue(), '')
   await fixture.evaluate(setBase => setBase(60_000))
   assert.deepEqual(await selector.locator('option:enabled').allTextContents(), ['3m', '30m', '1h', '2h', '4h'])
   await fixture.evaluate(setBase => setBase(1000))

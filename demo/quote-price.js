@@ -69,6 +69,13 @@ export function mountQuotePrice(price, signal) {
   }, { once: true })
 
   return value => {
+    if (value === undefined) {
+      settle()
+      columns.length = 0
+      lastText = lastValue = undefined
+      price.textContent = '—'
+      return
+    }
     const text = usd.format(value)
     if (text === lastText) return
     const [symbol, ...characters] = text

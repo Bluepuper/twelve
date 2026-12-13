@@ -13,7 +13,7 @@ export type Reading = {
 }
 const { grid, axis, accent, ink, up, down } = palette
 
-/** No numeric axes until a closed source bar establishes the scale. */
+/** Wait for a published, observed or preview price to establish the scale. */
 function waitingForHistory(ctx: CanvasRenderingContext2D, w: number, h: number, message: string): void {
   ctx.save()
   ctx.font = '500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif'
@@ -38,10 +38,14 @@ const coverageLabel = { forming: 'Forming', incomplete: 'Incomplete', sparse: 'S
 
 function reading(bucket: Bucket): Reading {
   const coverage = coverageLabel[bucket.state]
+  if (bucket.partialStart) {
+    return { timeMs: bucket.startMs, bar: bucket.bar, history: bucket.history, coverage, status: 'Partial start' }
+  }
   if (bucket.history) {
     const source = bucket.history === 'mixed' ? 'Mixed' : 'History'
     return { timeMs: bucket.startMs, bar: bucket.bar, history: bucket.history, coverage,
-      status: bucket.stale ? 'Stale history' : source }
+      status: bucket.history === 'mixed' && bucket.state === 'forming' ? 'Forming'
+        : bucket.stale ? 'Stale history' : source }
   }
   return {
     timeMs: bucket.startMs, bar: bucket.bar,
@@ -84,12 +88,20 @@ export class Plot {
     const last = state.lastPrice
     let low = Infinity, high = -Infinity
     let latest: Bucket | undefined
+    let partialStart = false
     for (const bucket of buckets) {
       if (bucket.startMs + tf <= view.leftMs || bucket.startMs >= view.leftMs + view.spanMs) continue
       if (!bucket.bar) continue
+      if (bucket.partialStart) partialStart = true
       low = Math.min(low, bucket.bar.low)
       high = Math.max(high, bucket.bar.high)
       latest = bucket
+    }
+    // Published OHLC can own the minute containing a delayed live quote.
+    // Keep the independent live marker on scale while following.
+    if (state.previewing && view.following && last !== null) {
+      low = Math.min(low, last)
+      high = Math.max(high, last)
     }
     const next = low <= high ? priceRange(low, high, tick) : this.range ?? priceRange(last ?? 0, last ?? 0, tick)
     const range = this.range = holdRange && this.range ? {
@@ -105,7 +117,7 @@ export class Plot {
       waitingForHistory(ctx, w, h, seconds ? 'Waiting for observed seconds'
         : state.status.state === 'stale' ? 'Waiting for a connection' : 'Waiting for prices…')
       return {
-        info: undefined,
+        info: undefined, partialStart,
         metrics: { width, height, plotWidth: w, plotHeight: h, visibleCount: 0, ...range, ...view },
       }
     }
@@ -120,9 +132,10 @@ export class Plot {
       // bars in the strip, while a crosshair always reads the plotted candle.
       const historical = detail.source === 'history' || detail.source === 'mixed'
       const label = this.quotes ? (state.detail.seen ? 'Pinned quotes' : 'Received quotes') : 'Observations'
-      const selected = this.quotes && state.bucket(detail.startMs, detail.endMs - detail.startMs)
+      const selected = this.quotes ? state.bucket(detail.startMs, detail.endMs - detail.startMs) : null
       info = { timeMs: detail.startMs, durationMs: detail.endMs - detail.startMs, bar: state.detail.now.bar,
-        status: historical ? label : selected ? coverageLabel[selected.state] : '' }
+        status: selected?.partialStart ? 'Partial start'
+          : historical || state.receiptTime ? label : selected ? coverageLabel[selected.state] : '' }
     } else if (latest) info = reading(latest)
     const point = mark && ('timeMs' in mark ?
       { x: tx(mark.timeMs + tf / 2), y: py(state.bucket(mark.timeMs)?.bar?.close ?? (range.min + range.max) / 2) } : mark)
@@ -175,6 +188,13 @@ export class Plot {
     const cursorX = labelX(cross?.x ?? guideX)
     const axisY = (y: number) => clamp(y, 12, h - 12)
     const lastY = last === null ? -Infinity : axisY(py(last))
+    let crossY = cross ? axisY(cross.y) : -Infinity
+    if (state.previewing && cross && last !== null && Math.abs(crossY - lastY) <= 23) {
+      const offset = crossY < lastY ? -24 : 24
+      const y = lastY + offset
+      crossY = y === axisY(y) ? y : lastY - offset
+      if (cross.price === fmt(last) || crossY !== axisY(crossY)) crossY = -Infinity
+    }
     const breakout = state.breakout
     const levelY = !breakout || breakout.level > range.max ? -Infinity
       : breakout.level < range.min ? Infinity : clamp(py(breakout.level), 0, h)
@@ -210,7 +230,7 @@ export class Plot {
       if (y < 8 || y > h - 8) continue
       line(ctx, 0, y, w, y, grid)
       if (Math.abs(y - lastY) < 23 || Math.abs(y - levelLabelY) < 23
-        || (cross && Math.abs(y - axisY(cross.y)) < 23)) continue
+        || Math.abs(y - crossY) < 23) continue
       ctx.fillStyle = axis
       ctx.fillText(fmt(p), rightX, y)
     }
@@ -236,6 +256,18 @@ export class Plot {
       if (!bar) continue
       const x = tx(bucket.startMs + tf / 2)
       candle(s, x, py, pitch, bar, bar.close >= bar.open ? up : down)
+      if (bucket.partialStart) {
+        // Keep the provisional open distinct from both the forming dot and
+        // the missing-minute underline. Its price remains where observed.
+        const y = h - 17
+        ctx.fillStyle = '#a35b00'
+        ctx.beginPath()
+        ctx.moveTo(x, y - 4)
+        ctx.lineTo(x + 4, y)
+        ctx.lineTo(x, y + 4)
+        ctx.lineTo(x - 4, y)
+        ctx.fill()
+      }
       if (bucket.state === 'forming') {
         ctx.fillStyle = accent
         ctx.beginPath()
@@ -285,11 +317,14 @@ export class Plot {
     }
     ctx.restore()
     ctx.font = bold
-    if (last !== null && Math.abs(lastY - levelLabelY) > 23 && (!cross || Math.abs(lastY - axisY(cross.y)) > 23)) {
+    // Keep the live quote fixed at its own price. Only suppress the level's
+    // gutter label on collision, leaving the line and its hit target together.
+    const separate = Math.abs(lastY - levelLabelY) > 23
+    if (last !== null && (state.previewing || separate) && Math.abs(lastY - crossY) > 23) {
       const prefix = last > range.max ? '↑' : last < range.min ? '↓' : ''
       badge(ctx, prefix + fmt(last), rightX, lastY, ink, '#fff', width - w - 9)
     }
-    if (breakout && (!cross || Math.abs(levelLabelY - axisY(cross.y)) > 23)) {
+    if (breakout && (!state.previewing || separate) && Math.abs(levelLabelY - crossY) > 23) {
       const prefix = levelY < 0 ? '↑' : levelY > h ? '↓' : ''
       const value = prefix + fmt(breakout.level)
       const label = ctx.measureText(value).width <= width - w - 17 ? value : prefix + 'Level'
@@ -300,11 +335,11 @@ export class Plot {
     }
     if (showGuide && guide) badge(ctx, guideTime, cursorX, bottomY, accent, '#fff', timeWidth)
     if (cross) {
-      badge(ctx, cross.price, rightX, axisY(cross.y), accent, '#fff', width - w - 9)
+      if (Number.isFinite(crossY)) badge(ctx, cross.price, rightX, crossY, accent, '#fff', width - w - 9)
       badge(ctx, cross.time, cursorX, bottomY, accent, '#fff', timeWidth)
     }
     return {
-      info,
+      info, partialStart,
       metrics: { width, height, plotWidth: w, plotHeight: h, visibleCount: buckets.length, ...range, ...view },
     }
   }

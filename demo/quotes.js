@@ -3,6 +3,8 @@ import { mountQuotePrice } from './quote-price.js'
 import { historyPager, QUOTES, streamConnection } from './reference-feed.js'
 
 const offsetKey = 'twelve.utcOffsetMinutes'
+const checking = 'Checking live BTC/USD availability.'
+const coverage = 'Twelve Data · Unverified coverage'
 
 function readUtcOffset() {
   try {
@@ -42,7 +44,8 @@ export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onStart, on
     element('disconnect').hidden = element('reconnect').hidden = element('fresh').hidden = true
     status.dataset.state = 'loading'
     status.textContent = 'Connecting'
-    notice.textContent = 'Checking live BTC/USD availability.'
+    notice.textContent = checking
+    element('quote-basis').textContent = coverage
     session = mountQuotes(element, endpoint, messages, display)
 
     let configured
@@ -85,24 +88,22 @@ export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onStart, on
 function mountLatestQuote(element, signal, display) {
   const showPrice = mountQuotePrice(element('quote-price'), signal)
   const time = element('quote-time')
-  let providerMs = 0
   time.textContent = 'Awaiting a price'
   time.removeAttribute('datetime')
   signal.addEventListener('abort', () => {
     time.textContent = ''
     time.removeAttribute('datetime')
   }, { once: true })
-  function refreshTime() {
-    if (providerMs) time.textContent = formatTimestamp(providerMs, display.utcOffsetMinutes)
+  function refreshTime(quote) {
+    time.textContent = quote ? formatTimestamp(quote.timestampMs, display.utcOffsetMinutes) : 'Awaiting a price'
   }
   return {
     refreshTime,
-    update({ price, timestampMs }) {
-      if (timestampMs < providerMs) return
-      providerMs = timestampMs
-      showPrice(price)
-      time.dateTime = new Date(timestampMs).toISOString()
-      refreshTime()
+    update(quote) {
+      showPrice(quote?.price)
+      if (quote) time.dateTime = new Date(quote.timestampMs).toISOString()
+      else time.removeAttribute('datetime')
+      refreshTime(quote)
     },
   }
 }
@@ -120,6 +121,7 @@ function mountQuotes(element, endpoint, overrides, display) {
   const controls = new AbortController()
   const { signal } = controls
   const latestQuote = mountLatestQuote(element, signal, display)
+  const basis = element('quote-basis')
   const host = element('chart')
   const historyLoader = host.ownerDocument.createElement('div')
   historyLoader.className = 'history-loader'
@@ -136,6 +138,7 @@ function mountQuotes(element, endpoint, overrides, display) {
   let problem = ''
   let receiving = false
   let ready = false
+  let hasLiveData = false
   let hasHistory = false
   let staleHistory = false
   let historyProblem = ''
@@ -143,6 +146,9 @@ function mountQuotes(element, endpoint, overrides, display) {
   let pageRetryAt
   let exploring = false
   let subMinute = false
+  let receiptTime = false
+  let lastQuote
+  let recovery
   let loadingEdge
   let input
   const pages = historyPager({
@@ -161,7 +167,18 @@ function mountQuotes(element, endpoint, overrides, display) {
   })
 
   function sync() {
-    if (!input) return
+    basis.toggleAttribute('data-live-only', subMinute)
+    const title = subMinute ? 'Live quotes only' : coverage
+    if (basis.textContent !== title) basis.textContent = title
+    const times = !receiptTime && hasLiveData && lastQuote?.receivedMs === undefined
+      ? 'provider timestamps' : 'server arrival times'
+    const secondsCopy = subMinute
+      ? 'Candles use ' + times + '. Historical seconds are unavailable, and gaps may occur.'
+      : ''
+    if (!input) {
+      notice.textContent = subMinute ? secondsCopy + ' ' + checking : checking
+      return
+    }
     disconnect.hidden = offline || stopped
     retry.hidden = !stopped
     reconnect.hidden = !offline
@@ -170,16 +187,17 @@ function mountQuotes(element, endpoint, overrides, display) {
     status.textContent = offline ? 'Offline' : stopped ? 'Stopped' : problem ? 'Reconnecting'
       : ready ? 'Streaming' : receiving ? 'Receiving' : 'Connecting'
     const context = staleHistory ? 'Stale history. ' : historyProblem
-    const live = offline ? 'Disconnected. Reconnect to resume live quotes.'
-      : problem ? problem + (stopped ? '' : ' Retrying…')
+    const interruption = offline ? 'Disconnected. Reconnect to resume live quotes.'
+      : problem ? problem + (stopped ? '' : ' Retrying…') : ''
+    const live = subMinute && (receiptTime || ready || !receiving) ? ''
       : ready ? 'Quotes can share a timestamp. Stripes mark gaps in prices.'
       : receiving ? 'A later provider timestamp closes the first second.'
-      : subMinute && hasHistory ? 'Waiting for a live quote. Minute history has no second-by-second prices.'
       : hasHistory ? 'Showing closed minutes while we wait for a live quote.'
       : 'Waiting for the first BTC/USD quote from Twelve Data.'
     const page = pageRetryAt === undefined ? pageNotice
       : 'History rate limited until ' + formatTimestamp(pageRetryAt, display.utcOffsetMinutes) + '.'
-    notice.textContent = context + (offline || problem || stopped ? live : page || live)
+    const message = [secondsCopy, (context + (interruption || page || live)).trim()].filter(Boolean).join(' ')
+    if (notice.textContent !== message) notice.textContent = message
   }
 
   const connection = streamConnection(QUOTES, {
@@ -205,6 +223,9 @@ function mountQuotes(element, endpoint, overrides, display) {
       sync()
     },
     quote(value) {
+      if (!input.previewQuote(value)) return
+      hasLiveData = true
+      lastQuote = value
       latestQuote.update(value)
       if (!receiving) {
         receiving = true
@@ -212,7 +233,9 @@ function mountQuotes(element, endpoint, overrides, display) {
       }
     },
     accepted() {
+      hasLiveData = true
       ready = true
+      recovery = undefined
       rejected = false
       problem = ''
       sync()
@@ -240,7 +263,7 @@ function mountQuotes(element, endpoint, overrides, display) {
     onUtcOffsetChange(offset) {
       display.utcOffsetMinutes = offset
       try { localStorage.setItem(offsetKey, String(offset)) } catch { /* The current page still uses the selection. */ }
-      latestQuote.refreshTime()
+      latestQuote.refreshTime(lastQuote)
       if (pageRetryAt !== undefined) sync()
     },
     async onHistoryEdge(beforeMs, edge) {
@@ -252,10 +275,11 @@ function mountQuotes(element, endpoint, overrides, display) {
         sync()
       }
     },
-    onDraw({ following, timeframeMs, height, plotWidth, plotHeight }) {
+    onDraw({ following, timeframeMs, height, plotWidth, plotHeight, receiptTime: arrivals = false }) {
       const seconds = timeframeMs < 60_000
-      if (seconds !== subMinute || (following && exploring)) {
+      if (seconds !== subMinute || arrivals !== receiptTime || (following && exploring)) {
         subMinute = seconds
+        receiptTime = arrivals
         exploring = false
         pageNotice = ''
         pageRetryAt = undefined
@@ -270,12 +294,22 @@ function mountQuotes(element, endpoint, overrides, display) {
     },
     onResync() {
       pages.cancel()
+      // A newly connected relay sends its preview before the snapshot.
+      // Discard that preview if the connection fails to recover our data.
+      // A first connection can have retained receipts before any snapshot.
+      if (ready || (!recovery && lastQuote?.receivedMs !== undefined)) recovery = { quote: lastQuote }
+      else if (recovery && receiving) {
+        lastQuote = recovery.quote
+        latestQuote.update(lastQuote)
+      }
       ready = receiving = false
       problem ||= 'Connection interrupted.'
       sync()
       connection.resync()
     },
     onDestroy() {
+      basis.removeAttribute('data-live-only')
+      basis.textContent = coverage
       pages.cancel()
       controls.abort()
       connection.destroy()
