@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { FOCUS, MINUTE, SECOND, TIE } from '../fixtures/minutes.mjs'
 import { breakoutFeatures } from './breakout.mjs'
+import { entryTimingFeatures } from './entry-timing.mjs'
 import { action, answer, assertLayout, assertVersion, button, expectedBar, fixture, ink as fixtureInk,
   labelsFit, pin, read, reading, screenshot, stable } from './interactions.mjs'
 import { magnifierFeatures } from './magnifier.mjs'
@@ -252,9 +253,10 @@ export async function rangeFeatures(page, name) {
   await pin(page)
   const breakout = await breakoutFeatures(page, name, touch)
   const magnifier = await magnifierFeatures(page, name, touch)
+  const entryTiming = await entryTimingFeatures(page, name, touch)
   return { measuredBy: touch ? 'touch' : 'mouse and keyboard', overlayCssPx: overlay, afterResize: true,
     utcWindow: '09:53–10:43', beforeAndAfter: baseline, candle: expectedBar, markerX, lowerDotX, sharedAxes: true,
-    breakout, magnifier }
+    breakout, magnifier, entryTiming }
 }
 
 export async function rangeRecovery(page, name) {

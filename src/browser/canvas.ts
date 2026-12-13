@@ -8,8 +8,8 @@ export const palette = {
 }
 
 /** Size in logical pixels. The actual ratio also handles fractional device scales. */
-export function surface(canvas: HTMLCanvasElement, dpr: number) {
-  const { width, height } = canvas.getBoundingClientRect()
+export function surface(canvas: HTMLCanvasElement, dpr: number,
+  { width, height }: { width: number, height: number } = canvas.getBoundingClientRect()) {
   if (!(width && height)) return null
   const w = Math.max(1, Math.round(width * dpr))
   const h = Math.max(1, Math.round(height * dpr))

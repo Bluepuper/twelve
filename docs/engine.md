@@ -11,7 +11,7 @@ The browser layer owns Canvas 2D, text measurement, gestures, resize observation
 ## Consumer contract
 
 ```ts
-import type { BreakoutDirection, BreakoutSummary, RangeReason, RangeSummary, UtcOffset } from 'which-came-first'
+import type { BreakoutDirection, BreakoutSummary, EntryTimingSummary, RangeReason, RangeSummary, UtcOffset } from 'which-came-first'
 
 type Bar = { open: number, high: number, low: number, close: number, volume: number }
 type Slot = { startMs: number } & ((Bar & { partialStart?: true }) | { empty: true } | { missing: true })
@@ -60,6 +60,9 @@ declare function init(host: HTMLElement, options: {
   setBreakout(level: number, direction?: BreakoutDirection): void
   getBreakout(): BreakoutSummary | null
   clearBreakout(): void
+  setEntryTiming(upper: number, lower: number): void
+  getEntryTiming(): EntryTimingSummary | null
+  clearEntryTiming(): void
   inspect(startMs: number, upper: number, lower: number): Inspection
   setTimeframe(ms: number): void
   pin(): void
@@ -76,7 +79,7 @@ type QuoteInput = SeriesInput & Required<Pick<Input, 'previewQuote'>>
 
 The live host calls `setSeries` with `BTC/USD`, a one-second base and a one-cent tick. `openQuotes` returns an idempotent disposer immediately and routes minute history, immediate quote prices, closed snapshots and later mutations to separate callbacks. The callbacks apply data through the handle for that connection. The host uses `onResync` to stop an obsolete connection before making a new one. [Quote host](../demo/quotes.js) · [Quote adapter](../demo/reference-feed.js)
 
-Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and selections. Changing any of them clears data, draft, measurement, breakout analysis, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithQuotes`, which supports the existing `ChartWithBreakout` methods. Its `setSeries` returns a `QuoteInput` with `setMinutes`, `setMinutePage` and `previewQuote`.
+Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and selections. Changing any of them clears data, draft, measurement, range analyses, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithEntryTiming`, which extends `ChartWithQuotes` and retains the existing `ChartWithBreakout` methods. Its `setSeries` returns a `QuoteInput` with `setMinutes`, `setMinutePage` and `previewQuote`.
 
 ## Quote previews
 
@@ -204,6 +207,27 @@ The chart evaluates one reconciled bar per closed UTC minute in `[startMs, endMs
 Each proven attempt reports `confirmed` as `true`, `false` or `null` if the close is uncertain. Its `outcome` distinguishes `unconfirmed`, `failed` after confirmation, and `held`. A confirmed attempt still waiting for closes at the cutoff is `pending`. Missing decisive evidence yields `unknown`. A known close on or across the line in the wrong direction rules out a hold even if the other follow-up close is missing.
 
 Changing the displayed timeframe leaves the one-minute calculation intact. Accepted corrections can change an attempt even when the range totals stay the same. Selecting a marker leaves the viewport and candle selection alone. Rejected recovery retains the last accepted analysis.
+
+## Entry timing analysis
+
+Call `chart.setEntryTiming(upper, lower)` after choosing a range. Both prices must align with the series tick and `lower < upper`. Invalid prices or a missing range raise `RangeError` and leave any accepted analysis intact. The [strip](../README.md#compare-entry-times) starts with boundaries a quarter of the way in from the observed low and high, rounded outward to ticks. A flat range gets one tick on either side. Without prices, enter the boundaries manually.
+
+`chart.getEntryTiming()` returns `null` when inactive or a detached `EntryTimingSummary` with `startMs`, `endMs`, `upper`, `lower` and chronological `cells`. Each [cell](../src/core/types.ts) evaluates `[cell.startMs, endMs)` using the same two prices. It includes the known `open` or `null`, an `outcome` and a `reason`. Its `evidenceMs` and `resolutionMs` identify the start and width of the decisive interval. These are both `null` for `neither`, which requires the entire interval. A published bar can identify a minute only. No execution price or time is inferred.
+
+| Cell outcome | Evidence |
+| --- | --- |
+| `ineligible` | The known open is at or above the upper price or at or below the lower price. This open can still prove a touch for an earlier start. |
+| `upper`, `lower` | The open is strictly between the boundaries and the earliest proven reach is a high at or above the upper price or a low at or below the lower price. |
+| `neither` | Coverage through the last included minute is complete and neither boundary was reached. |
+| `unknown` | The start lacks a reliable open, a gap or a pending interval prevents a decision, or one indivisible bar reached both prices without establishing their order. |
+
+The [reconciled source](#closed-minute-context) supplies each minute once. A verified empty minute has no opening price for its own start and cannot hide a touch for earlier starts. With `quoteStream: true`, published OHLC stays intact when sparse quotes overlap it. When accepted observations supply the minute, the chart checks closed slots in provider time. A complete sequence through the first touch is sufficient, even if a later slot is missing or still forming. Preview quotes and relay arrival times never decide the order.
+
+Range Explorer fits the selected UTC interval to an independent one-minute viewport. It reads the same accepted minutes without paging or opening a second feed. Selecting a cell highlights its start and the minute containing `evidenceMs` when present. The text retains the exact resolution of finer observations. Selecting an explorer candle selects the matching start.
+
+Explorer gestures leave the main viewport, range and candle pin in place. Switching timeframes leaves the analysis unchanged. Accepted corrections refresh the strip even when range totals are unchanged. Rejected recovery preserves the last accepted result. `chart.clearEntryTiming()` leaves the explorer, range, breakout analysis and pin in place. Clearing or losing the range closes the explorer and removes its analyses.
+
+The engine works backward from the cutoff, carrying the earliest decisive event into each earlier start. At the same two levels, it can reuse the result of scanning an unchanged minute. A correction replaces the affected minute even when its OHLC is identical, so the engine checks the order of touches again.
 
 ## Candle magnifier
 

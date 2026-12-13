@@ -1,6 +1,6 @@
 # Candle Explorer
 
-Explore BTC/USD candles, measure a price move and see which breakouts held. The chart combines published minute prices with quotes received from Twelve Data.
+Explore BTC/USD candles, measure a price move, see which breakouts held and compare entry times. The chart combines published minute prices with quotes received from Twelve Data.
 
 [Open the BTC/USD chart](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Design research](docs/research.md) · [Recorded live measurements](evidence/history/README.md)
 
@@ -92,6 +92,21 @@ For **Up**, an **approach** starts when the previous minute closed below the lev
 
 The counts always use one-minute prices. **Pending** means the cutoff came before the hold could be decided. **Unknown** means decisive evidence is missing. Switching candle widths keeps the analysis and any candle pin. On seconds charts, use the panel to inspect attempts because minute bars cannot establish a crossing second.
 
+### Compare entry times
+
+Choose a **Range** to open **Range Explorer** beneath the chart. The lower chart fits the whole interval with one candle per UTC minute. Pan, zoom or inspect a candle here without moving the main chart or disturbing its pin. Choose **Fit** to see the full interval again. Collapse the explorer to keep the measurement, or choose **Clear range** to remove it.
+
+Switch on **Entry timing** and drag the upper or lower line. Each move updates the strip below the candles. For precise prices, edit the two fields and choose **Apply** or press Enter. Escape restores both applied prices.
+
+Each cell starts one minute later and uses the same two prices and cutoff. Select a cell to highlight the starting candle and the minute that explains the outcome. Select a candle to find its cell. Scroll long strips sideways or use Left and Right to step through the starts. Home and End jump to the first and last start.
+
+- **Upper first** or **Lower first** means that boundary was reached first. An exact touch counts.
+- **Neither** means complete coverage showed no touch before the cutoff.
+- **Ineligible** means the minute opened on or outside a boundary.
+- **Unknown** means the open is missing or provisional, there is a gap or unfinished interval before a decision, or both prices were reached in the same bar and their order is unresolved.
+
+The strip compares observed prices. It cannot tell you whether an order would have filled. [How the chart handles gaps and finer observations](docs/engine.md#entry-timing-analysis)
+
 ### Read the coverage
 
 - When all quotes share one timestamp, the inspector shows that time and lists the gaps. Select a gap to zoom in on the surrounding seconds. Choose **Close detail** to return to the summary.
@@ -148,6 +163,8 @@ export function mountHistory(host, history) {
 Use `chart.getRange()` to read a copy of the measurement. Ratios are fractions. Call `chart.clearRange()` to clear it independently of a candle pin and `chart.destroy()` on unmount. For full streaming, retries and paging, see the [quote host](demo/quotes.js) and [engine contract](docs/engine.md).
 
 With a range selected, call `chart.setBreakout(level, 'up')` or `chart.setBreakout(level, 'down')` with a price aligned to the series tick. `chart.getBreakout()` returns a copy of the counts and [individual attempts](docs/engine.md#breakout-analysis). `chart.clearBreakout()` removes the analysis and keeps the range.
+
+Call `chart.setEntryTiming(upper, lower)` to compare all minute starts in the range. `chart.getEntryTiming()` returns a copy of the [results in UTC order](docs/engine.md#entry-timing-analysis). `chart.clearEntryTiming()` removes only this analysis.
 
 ### Library guide
 

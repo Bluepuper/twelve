@@ -40,6 +40,25 @@ export async function mountBreakout() {
   return {
     read,
     async measure() { chart.setRange(BREAKOUT_START, replay.closedBeforeMs); return read() },
+    getEntryTiming() { return chart.getEntryTiming() },
+    async setEntryTiming(upper, lower) { chart.setEntryTiming(upper, lower); return read() },
+    async clearEntryTiming() { chart.clearEntryTiming(); return read() },
+    async replaceTimingSeries() {
+      const symbol = 'FRACTIONAL'
+      const baseMs = 2_500
+      const fromMs = BREAKOUT_START
+      const closedBeforeMs = fromMs + MINUTE
+      const slots = Array.from({ length: MINUTE / baseMs }, (_, i) => ({
+        startMs: fromMs + i * baseMs, open: 100, high: i === 1 ? 101 : 100, low: 100, close: 100, volume: 1,
+      }))
+      const next = chart.setSeries({ symbol, baseMs, tickSize: 0.25 })
+      if (!next.setHistory({ symbol, epoch: 'fractional', seq: 0, fromMs, closedBeforeMs, slots })) {
+        throw new Error('Fractional timing fixture rejected')
+      }
+      chart.setRange(fromMs, closedBeforeMs)
+      chart.setEntryTiming(101, 99)
+      return read()
+    },
     async raiseContextHigh() {
       // Outside the range so the replay outcomes stay the same. This makes
       // the top of the padded price scale round up to a tick outside it.

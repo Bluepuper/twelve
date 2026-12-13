@@ -16,6 +16,7 @@ const EMPTY = Symbol('empty')
 const MISSING = Symbol('missing')
 type StoredSlot = (Bar & { partialStart?: true }) | typeof EMPTY | typeof MISSING
 export type Update = { gaps: Gap[], touchedMs?: number, expiredFromMs?: number }
+export type TickLimits = { highTicks: number, lowTicks: number }
 
 export function validSeries(series: Series, timeframeMs: number): boolean {
   return !!series && nonempty(series.symbol) && Number.isSafeInteger(series.baseMs)
@@ -200,10 +201,23 @@ export class Data {
     }
   }
 
-  read(startMs: number): Slot | null {
+  #stored(startMs: number): StoredSlot | undefined {
     if (!this.cursor || startMs < this.firstMs! || startMs >= this.cursor.closedBeforeMs
-      || !aligned(startMs, this.series.baseMs)) return null
-    const slot = this.#slots[this.#slotIndex(startMs)]
+      || !aligned(startMs, this.series.baseMs)) return undefined
+    return this.#slots[this.#slotIndex(startMs)]
+  }
+
+  /** Skip empty slots and bars strictly inside both tick limits. A null
+   * result guarantees no touch. Missing coverage must remain distinct. */
+  readCandidate(startMs: number, limits: TickLimits | null): Bar | 'gap' | null {
+    const slot = this.#stored(startMs)
+    if (!slot || slot === MISSING) return 'gap'
+    if (slot === EMPTY || (limits && slot.high < limits.highTicks && slot.low > limits.lowTicks)) return null
+    return this.#bar(slot)
+  }
+
+  read(startMs: number): Slot | null {
+    const slot = this.#stored(startMs)
     if (slot === MISSING) return { startMs, missing: true }
     if (slot === EMPTY) return { startMs, empty: true }
     if (!slot) return null

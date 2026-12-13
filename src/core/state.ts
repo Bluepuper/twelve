@@ -1,14 +1,15 @@
 import { breakout } from './breakout.js'
 import { capture, captureSnapshot, Changes, observationChange } from './changes.js'
 import { Data, DAY, DURATIONS, priceFromTicks, ticks, validSeries, type Update } from './data.js'
+import { entryTiming } from './entry-timing.js'
 import { copyInspection, readEvidence, reevaluate, refresh, validateLevels } from './inspections.js'
 import { magnify, recordedSeconds, supportsMagnifier } from './magnifier.js'
-import { boundary, copyRange, measure, MINUTE, readCandle } from './measure.js'
+import { boundary, copyRange, endpoint, measure, MINUTE, readCandle } from './measure.js'
 import { QuotePreview } from './quote-preview.js'
 import { clampView, groupStart, zoomView } from './scales.js'
 import type {
-  BreakoutDirection, BreakoutSummary, Bucket, CandleSummary, ChartOptions, Detail, Inspection, Range, RangeReason, RangeSummary,
-  MagnifiedCandle, MagnifiedSecond, QuoteInput, Series, Status, Viewport,
+  BreakoutDirection, BreakoutSummary, Bucket, CandleSummary, ChartOptions, Detail, EntryTimingSummary, Inspection,
+  MagnifiedCandle, MagnifiedSecond, QuoteInput, Range, RangeReason, RangeSummary, Series, Status, Viewport,
 } from './types.js'
 
 function validateTimeframe(ms: number, series: Series | null): void {
@@ -34,7 +35,7 @@ function connection(delegate: QuoteInput | null) {
 /** The host owns connections. Only the latest live handle can commit to this state. */
 export class ChartState {
   #options: ChartOptions
-  #changed: () => void
+  #changed: (area?: 'entry') => void
   #revoke?: () => void
   #data: Data | null = null
   #preview?: QuotePreview
@@ -49,15 +50,17 @@ export class ChartState {
   #candleCache: CandleSummary | null | undefined
   #changes = new Changes()
   #range: RangeSummary | null = null
+  #rangeRevision = 0
   #rangeDraftMs: number | null = null
   #breakout: BreakoutSummary | null = null
   #breakoutSelectionMs: number | null = null
+  #entryTiming: EntryTimingSummary | null = null
   #earliestMs = Infinity
   #coveredFromMs = 0
   #generation = 0
   #destroyed = false
 
-  constructor(options: ChartOptions, changed: () => void = () => {}) {
+  constructor(options: ChartOptions, changed: (area?: 'entry') => void = () => {}) {
     validateTimeframe(options.timeframeMs, null)
     this.#options = options
     this.#changed = changed
@@ -109,9 +112,12 @@ export class ChartState {
       ?? (this.#timeframeMs < MINUTE ? this.#data?.liveLastPriceMs : this.#data?.lastPriceMs) ?? null
   }
   get range(): RangeSummary | null { return this.#range }
+  // An interior correction can leave every field of the summary unchanged.
+  get rangeRevision(): number { return this.#rangeRevision }
   get rangeDraftMs(): number | null { return this.#rangeDraftMs }
   get breakout(): BreakoutSummary | null { return this.#breakout }
   get breakoutSelectionMs(): number | null { return this.#breakoutSelectionMs }
+  get entryTiming(): EntryTimingSummary | null { return this.#entryTiming }
   get candle(): CandleSummary | null {
     if (this.#candleCache === undefined) {
       const detail = this.#detail
@@ -152,8 +158,7 @@ export class ChartState {
       this.#changes = new Changes()
       this.#selectedMs = this.#rangeDraftMs = null
       this.#candleCache = undefined
-      this.#range = null
-      this.#replaceBreakout(null)
+      this.#resetRange()
       this.#earliestMs = Infinity
       this.#detail = null
       this.#secondsZoomMs = null
@@ -306,13 +311,18 @@ export class ChartState {
     return this.#range!.startMs - (this.#breakout ? MINUTE : 0)
   }
 
+  #resetRange(): void {
+    this.#range = null
+    this.#replaceBreakout(null)
+    this.#entryTiming = null
+  }
+
   #refreshRange(oldFirst: number | null, update?: Update, oldEnd?: number | null): RangeReason | null {
     if (!this.#range) return null
     const { startMs, endMs } = this.#range
     const first = this.minuteFirstMs!
     if (endMs <= first) {
-      this.#range = null
-      this.#replaceBreakout(null)
+      this.#resetRange()
       return 'expired'
     }
     if (update) {
@@ -324,9 +334,9 @@ export class ChartState {
       const expired = update.expiredFromMs !== undefined && update.expiredFromMs < endMs && this.liveFirstMs! > from
       if (!touched && !advanced && !trimmed && !expired) return null
     }
-    this.#refreshBreakout()
     const next = measure(this.#data!, startMs, endMs, !!this.#options.quoteStream, this.#earliestMs)
     // The measured fields can stay identical even when the order of hits reverses.
+    this.#refreshAnalyses(next)
     if (JSON.stringify(next) === JSON.stringify(this.#range)) return null
     this.#range = next
     return 'update'
@@ -344,7 +354,7 @@ export class ChartState {
     }
     this.#range = measure(this.#data!, startMs, endMs, !!this.#options.quoteStream, this.#earliestMs)
     this.#rangeDraftMs = null
-    this.#refreshBreakout()
+    this.#refreshAnalyses(this.#range)
     this.#prunePages()
     this.#changed()
     this.#notifyRange('set')
@@ -356,8 +366,7 @@ export class ChartState {
     const active = this.#range !== null
     if (!active && this.#rangeDraftMs === null) return
     this.#rangeDraftMs = null
-    this.#range = null
-    this.#replaceBreakout(null)
+    this.#resetRange()
     this.#prunePages()
     this.#changed()
     if (active) this.#notifyRange('clear')
@@ -385,10 +394,16 @@ export class ChartState {
     }
   }
 
-  #refreshBreakout(): void {
-    if (!this.#breakout) return
-    const { level, direction } = this.#breakout
-    this.#replaceBreakout(breakout(this.#data!, this.#range!, level, direction))
+  #refreshAnalyses(range: RangeSummary): void {
+    this.#rangeRevision++
+    if (this.#breakout) {
+      const { level, direction } = this.#breakout
+      this.#replaceBreakout(breakout(this.#data!, range, level, direction))
+    }
+    if (this.#entryTiming) {
+      const { upper, lower } = this.#entryTiming
+      this.#entryTiming = entryTiming(this.#data!, range, upper, lower)
+    }
   }
 
   setBreakout(level: number, direction: BreakoutDirection = 'up'): void {
@@ -426,6 +441,53 @@ export class ChartState {
     this.#replaceBreakout(null)
     this.#prunePages()
     this.#changed()
+  }
+
+  defaultEntryLevels(): { upper: number, lower: number } | null {
+    const { low, high } = this.#range ?? {}
+    if (!low || !high) return null
+    const tick = this.series!.tickSize
+    const lo = ticks(low.price, tick)!
+    const hi = ticks(high.price, tick)!
+    // Inner half of the observed span, rounded outwards to whole ticks.
+    // With no spread, use the two ticks adjacent to the only price.
+    const inset = hi === lo ? -1 : Math.floor((hi - lo) / 4)
+    const upper = priceFromTicks(hi - inset, tick)
+    const lower = priceFromTicks(lo + inset, tick)
+    if (upper <= lower || ticks(upper, tick) === null || ticks(lower, tick) === null) return null
+    return { upper, lower }
+  }
+
+  setEntryTiming(upper: number, lower: number): void {
+    if (!this.#range) throw new RangeError('Choose a range before comparing entry times.')
+    if (this.#entryTiming && upper === this.#entryTiming.upper && lower === this.#entryTiming.lower) return
+    this.#entryTiming = entryTiming(this.#data!, this.#range, upper, lower)
+    this.#changed('entry')
+  }
+
+  dragEntryLevel(side: 'upper' | 'lower', value: number): void {
+    if (!this.#entryTiming) return
+    const { upper, lower } = this.#entryTiming
+    const tick = this.series!.tickSize
+    const nearest = Math.round(value / tick)
+    const units = side === 'upper' ? Math.max(nearest, ticks(lower, tick)! + 1)
+      : Math.min(nearest, ticks(upper, tick)! - 1)
+    const level = priceFromTicks(units, tick)
+    // At the limit of numeric precision adjacent ticks can coincide.
+    if (ticks(level, tick) === null) return
+    if (side === 'upper' && level > lower) this.setEntryTiming(level, lower)
+    if (side === 'lower' && level < upper) this.setEntryTiming(upper, level)
+  }
+
+  getEntryTiming(): EntryTimingSummary | null {
+    const result = this.#entryTiming
+    return result && { ...result, cells: result.cells.map(cell => ({ ...cell })) }
+  }
+
+  clearEntryTiming(): void {
+    if (!this.#entryTiming) return
+    this.#entryTiming = null
+    this.#changed('entry')
   }
 
   #readCandle(startMs: number, duration: number): CandleSummary | null {
@@ -467,6 +529,16 @@ export class ChartState {
 
   bucket(startMs: number, duration = this.#timeframeMs): Bucket | null {
     return (this.#preview ?? this.#data)?.bucket(startMs, duration) ?? null
+  }
+
+  /** Use the exact same cached minute as the range analyses, excluding previews. */
+  acceptedMinute(startMs: number): Bucket | null {
+    return this.#data?.bucket(startMs, MINUTE) ?? null
+  }
+
+  /** A missing leading slot makes the open provisional, a verified empty does not. */
+  hasMinuteOpen(bucket: Bucket): boolean {
+    return !!bucket.bar && endpoint(this.#data!, bucket, true) !== null
   }
 
   visible(overscan = 1): Bucket[] {
@@ -698,8 +770,8 @@ export class ChartState {
       this.#preview = undefined
       this.#data = null
       this.#changes = new Changes()
-      this.#range = this.#detail = null
-      this.#replaceBreakout(null)
+      this.#detail = null
+      this.#resetRange()
       this.#rangeDraftMs = this.#selectedMs = null
       this.#candleCache = undefined
     }

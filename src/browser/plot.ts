@@ -28,7 +28,7 @@ function waitingForHistory(ctx: CanvasRenderingContext2D, w: number, h: number, 
 
 // Use only multiples of the displayed duration. A 5m tick, for example,
 // would fall between the centers of 3m candles.
-const timeSteps = [
+export const timeSteps = [
   ...[1, 2, 5, 10, 15, 20, 30].map(s => s * 1000),
   ...[1, 2, 3, 5, 6, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 7200, 10080, 20160]
     .map(m => m * 60_000),

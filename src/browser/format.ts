@@ -48,6 +48,10 @@ export function setText(node: HTMLElement, value: string): void {
   if (node.textContent !== value) node.textContent = value
 }
 
+export function setHidden(node: HTMLElement, hidden: boolean): void {
+  if (node.hidden !== hidden) node.hidden = hidden
+}
+
 export function pressed(node: HTMLElement, selected: boolean): void {
   const value = String(selected)
   if (node.getAttribute('aria-pressed') !== value) node.setAttribute('aria-pressed', value)

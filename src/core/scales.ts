@@ -1,4 +1,4 @@
-import type { Range, Viewport } from './types.js'
+import type { Range, RangeSummary, Viewport } from './types.js'
 
 export function timeX(t: number, view: Viewport, width: number): number {
   return (t - view.leftMs) * width / view.spanMs
@@ -49,4 +49,23 @@ export function zoomView(view: Viewport, timeframe: number, first: number, front
   const anchor = xTime(oldX, view, width)
   const { spanMs } = clampView({ ...view, spanMs: view.spanMs * factor }, timeframe, first, frontier)
   return clampView({ leftMs: anchor - newX * spanMs / width, spanMs, following: false }, timeframe, first, frontier)
+}
+
+/** A measured interval has fixed edges and no live-edge padding. Offsets
+ * are fractions of the plot width, so the view also survives a resize. */
+export function rangeView(range: RangeSummary, view?: Viewport, factor = 1, from = .5, to = from): Viewport {
+  const { startMs, endMs } = range
+  const length = endMs - startMs
+  if (!view) return { leftMs: startMs, spanMs: length, following: false }
+  const spanMs = Math.min(length, Math.max(3 * 60_000, view.spanMs * factor))
+  const left = xTime(from, view, 1) - to * spanMs
+  return { leftMs: Math.max(startMs, Math.min(left, endMs - spanMs)), spanMs, following: false }
+}
+
+/** Keep the current zoom whenever the requested minute(s) fit together. */
+export function revealMinutes(range: RangeSummary, view: Viewport, first: number, last = first): Viewport {
+  const end = last + 60_000
+  if (first >= view.leftMs && end <= view.leftMs + view.spanMs) return view
+  const spanMs = Math.max(view.spanMs, end - first)
+  return rangeView(range, { leftMs: (first + end - spanMs) / 2, spanMs, following: false })
 }

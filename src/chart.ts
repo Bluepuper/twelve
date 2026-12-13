@@ -1,5 +1,5 @@
 import { ChartState, DURATIONS } from './core/index.js'
-import type { ChartWithQuotes, ChartOptions, Series, Status } from './core/index.js'
+import type { ChartOptions, ChartWithEntryTiming, Series, Status } from './core/index.js'
 import { button, duration, el, precision, pressed, price, setText } from './browser/format.js'
 import { ChartTime } from './browser/time.js'
 import { timeZonePicker } from './browser/timezone.js'
@@ -8,23 +8,30 @@ import { Gestures } from './browser/gestures.js'
 import { Inspector } from './browser/inspector.js'
 import { Magnifier } from './browser/magnifier.js'
 import { RangePanel } from './browser/range.js'
+import { RangeExplorer } from './browser/range-explorer.js'
 
 export type { Bar, BreakoutAttempt, BreakoutDirection, BreakoutSummary, CandleChange, CandleSummary, ChangeValue,
-  Chart, ChartOptions, ChartWithBreakout, ChartWithMinutes, ChartWithQuotes,
-  ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, Hit, Input, Inspection, MinuteBar, MinuteHistory, MinutePage,
+  Chart, ChartOptions, ChartWithBreakout, ChartWithEntryTiming, ChartWithMinutes, ChartWithQuotes,
+  ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, EntryTimingCell, EntryTimingSummary,
+  Hit, Input, Inspection, MinuteBar, MinuteHistory, MinutePage,
   Mutation, PageResult, PricePoint, Quote, QuoteInput, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
   UtcOffset, VolumeSummary } from './core/index.js'
 export { formatTimestamp, utcOffsetLabel } from './browser/time.js'
 
 /** Mount one autonomous chart. The host owns transport and includes chart.css once. */
-export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes {
+export function init(host: HTMLElement, options: ChartOptions): ChartWithEntryTiming {
   const win = host.ownerDocument.defaultView!
   const controller = new win.AbortController()
   const { signal } = controller
   let frame: number | null = null
   let destroyed = false
-  function request(): void {
+  let mainDirty = false
+  function requestExplorer(): void {
     if (!destroyed && frame === null) frame = win.requestAnimationFrame(draw)
+  }
+  function request(): void {
+    mainDirty = true
+    requestExplorer()
   }
   const quotes = options.quoteStream === true
   const statusFor = (state: Status['state']) => quotes && state === 'live' ? 'unverified' : state
@@ -40,13 +47,14 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
       if (reason === 'series' || reason === 'expired') selectionLost('Range', reason)
       options.onRangeChange?.(summary, reason)
     },
-  }, request)
+  }, area => area === 'entry' ? explorer.invalidate() : request())
   const root = el(host, 'div', 'wc-chart')
   if (quotes) root.classList.add('wc-quotes')
   root.setAttribute('role', 'region')
   root.setAttribute('aria-label', 'Price chart and evidence')
   const stage = el(root, 'div', 'wc-stage')
-  const primary = el(stage, 'div', 'wc-primary')
+  const column = el(stage, 'div', 'wc-plot-column')
+  const primary = el(column, 'div', 'wc-primary')
   const toolbar = el(primary, 'div', 'wc-toolbar')
   const symbol = el(toolbar, 'strong', 'wc-symbol')
   const frames = el(toolbar, 'div', 'wc-segment')
@@ -118,7 +126,8 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
   const inspector = new Inspector(root, state, signal, request, quotes, options.showLevelComparison)
   const magnifier = new Magnifier(root, main, inspector.magnify, state, quotes, signal, request)
   const gestures = new Gestures(plot, state, magnifier, signal, request, select, announce)
-  const ranges = new RangePanel(stage, toolbar, state, gestures, signal, clearRange, announce)
+  const explorer = new RangeExplorer(column, state, signal, requestExplorer)
+  const ranges = new RangePanel(stage, toolbar, state, gestures, signal, clearRange, announce, explorer.host)
   const live = button(toolbar, 'go-live', 'Go live')
   live.addEventListener('click', goLive, { signal })
   // The canvas observes its actual size. Host height also changes when
@@ -127,6 +136,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
   const observer = new win.ResizeObserver(entries => {
     for (const entry of entries) {
       if (entry.target === main) request()
+      else if (entry.target === explorer.canvas) explorer.resize()
       else {
         const visible = entry.contentRect.width > 0 && entry.contentRect.height > 0
         if (visible !== hostVisible) request()
@@ -136,6 +146,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
   })
   observer.observe(host)
   observer.observe(main)
+  observer.observe(explorer.canvas)
   win.addEventListener('resize', request, { signal })
   let ratio: MediaQueryList | undefined
   function watchRatio(): void {
@@ -272,6 +283,12 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
   function draw(): void {
     frame = null
     if (destroyed) return
+    const dpr = win.devicePixelRatio || 1
+    if (!mainDirty) {
+      explorer.render(dpr)
+      return
+    }
+    mainDirty = false
     const zone = picker.read()
     if (destroyed) return // The host can unmount in onUtcOffsetChange.
     const startTime = win.performance.now()
@@ -285,10 +302,10 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
     const tf = state.timeframeMs
     updateTimeframes()
     const detail = state.detail
-    const dpr = win.devicePixelRatio || 1
     // The selected locator belongs to the current summary. Refresh it before
     // painting so corrected or removed points never lag by a frame.
     ranges.render(zone)
+    explorer.render(dpr)
     const rangeMode = gestures.rangeMode
     const previewMs = gestures.previewMs
     const guide = previewMs !== null ? { timeMs: previewMs } : ranges.location
@@ -340,6 +357,9 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
     setBreakout: (level, direction) => state.setBreakout(level, direction),
     getBreakout: () => state.getBreakout(),
     clearBreakout: () => state.clearBreakout(),
+    setEntryTiming: (upper, lower) => state.setEntryTiming(upper, lower),
+    getEntryTiming: () => state.getEntryTiming(),
+    clearEntryTiming: () => state.clearEntryTiming(),
     pin: () => state.pin(),
     clearPin() {
       state.clearPin()
@@ -356,6 +376,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
         controller.abort()
         observer.disconnect()
         gestures.reset()
+        explorer.dispose()
         magnifier.dispose()
         inspector.dispose()
         main.width = main.height = 0

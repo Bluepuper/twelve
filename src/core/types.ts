@@ -179,6 +179,25 @@ export type BreakoutSummary = {
   unknownMinutes: number
   attempts: BreakoutAttempt[]
 }
+export type EntryTimingCell = {
+  /** Candidate UTC minute start. Unknown or provisional opens are null. */
+  startMs: number
+  open: number | null
+  outcome: 'upper' | 'lower' | 'neither' | 'ineligible' | 'unknown'
+  reason: 'touch' | 'no-touch' | 'outside' | 'missing-open' | 'provisional-open' | 'gap' | 'same-slot' | 'forming' | 'expired'
+  /** Start and width of the decisive interval, never an inferred fill.
+   * Both null for a fully covered interval without a touch. */
+  evidenceMs: number | null
+  resolutionMs: number | null
+}
+export type EntryTimingSummary = {
+  startMs: number
+  endMs: number
+  upper: number
+  lower: number
+  /** Chronological candidate starts, each evaluated through the same exclusive end. */
+  cells: EntryTimingCell[]
+}
 export type ChangeValue = (Omit<Bar, 'volume'> & {
   volume: number | null
   /** The open field holds the first observed quote when the opening price was unavailable. */
@@ -293,3 +312,9 @@ export type ChartWithBreakout = ChartWithRange & {
   clearBreakout(): void
 }
 export type ChartWithQuotes = Omit<ChartWithBreakout, 'setSeries'> & { setSeries(series: Series): QuoteInput }
+export type ChartWithEntryTiming = ChartWithQuotes & {
+  /** Compare tick-aligned boundaries for every minute start of the current range. */
+  setEntryTiming(upper: number, lower: number): void
+  getEntryTiming(): EntryTimingSummary | null
+  clearEntryTiming(): void
+}

@@ -44,7 +44,8 @@ export class RangePanel {
   private selected?: HTMLButtonElement
 
   constructor(stage: HTMLElement, toolbar: HTMLElement, private state: ChartState, private gestures: Gestures,
-    signal: AbortSignal, clear: () => void, private announce: (message: string) => void) {
+    signal: AbortSignal, clear: () => void, private announce: (message: string) => void,
+    private readonly explorer: HTMLElement) {
     const mode = this.mode = button(toolbar, 'range', 'Range')
     mode.title = 'Choose two minute boundaries on the chart'
     mode.addEventListener('click', () => {
@@ -210,8 +211,11 @@ export class RangePanel {
 
   render(zone: ChartTime): void {
     this.breakout.render(zone)
+    const active = this.summary.ownerDocument.activeElement as HTMLElement | null
+    const restore = this.summary.contains(active)
     const { rangeMode, previewMs } = this.gestures
     const { range, rangeDraftMs: first, series, minuteFrontierMs } = this.state
+    if (!range && this.explorer.contains(active)) this.mode.focus({ preventScroll: true })
     const frontierDay = minuteFrontierMs === null ? undefined : zone.dayNumber(minuteFrontierMs - 1)
     const disabled = !rangeMode && (!series || 60_000 % series.baseMs !== 0 || this.state.firstMs === null
       || this.state.minuteFirstMs === null)
@@ -225,8 +229,6 @@ export class RangePanel {
       if (this.selected && !this.location) this.resetLocation()
       return
     }
-    const active = this.summary.ownerDocument.activeElement as HTMLElement | null
-    const restore = this.summary.contains(active)
     this.locations.clear()
     if (!range || this.current?.startMs !== range.startMs || this.current.endMs !== range.endMs) this.resetLocation()
     this.zone = zone
@@ -240,7 +242,9 @@ export class RangePanel {
       this.gaps.replaceChildren()
     }
     if (this.selected && !this.location) this.resetLocation()
-    if (restore && (!active?.isConnected || active.closest('[hidden], :disabled'))) {
+    const focused = this.summary.ownerDocument.activeElement
+    if (restore && (focused === active || focused === this.summary.ownerDocument.body) &&
+      (!active?.isConnected || active.closest('[hidden], :disabled'))) {
       ;(range ? this.more : this.mode).focus({ preventScroll: true })
     }
   }
