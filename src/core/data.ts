@@ -4,7 +4,12 @@ import type { Bar, Bucket, Cursor, MinuteHistory, MinutePage, Mutation, PageResu
 
 export const DAY = 86_400_000
 const MINUTE = 60_000
-export const DURATIONS = [MINUTE, 300_000, 900_000]
+/** Supported UTC candle lengths in milliseconds. Each divides a day. */
+export const DURATIONS: readonly number[] = Object.freeze([
+  1_000, 5_000, 10_000, 15_000, 30_000,
+  MINUTE, 3 * MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE,
+  60 * MINUTE, 120 * MINUTE, 240 * MINUTE,
+])
 type Gap = [number, number]
 type Prices = Omit<Bar, 'volume'>
 const EMPTY = Symbol('empty')
@@ -119,7 +124,7 @@ export class Data {
     this.#quoteStream = quoteStream
     this.#paged = paged
     for (const duration of DURATIONS) {
-      if (duration % series.baseMs === 0) this.#groups.set(duration, new Map())
+      if (duration >= MINUTE && duration % series.baseMs === 0) this.#groups.set(duration, new Map())
     }
   }
 
@@ -148,6 +153,13 @@ export class Data {
   }
 
   get liveOriginMs(): number | null { return this.#origin }
+  get liveLastPriceMs(): number | null { return this.#latest }
+
+  get liveLastPrice(): number | null {
+    if (this.#latest === null) return null
+    const slot = this.#slots[this.#slotIndex(this.#latest)]
+    return typeof slot === 'object' ? this.#price(slot.close) : null
+  }
 
   windowAt(timeMs: number): Window {
     return this.pages.window(timeMs, { first: this.recentFirstMs!, end: this.displayFrontierMs! })
@@ -164,8 +176,7 @@ export class Data {
     const t = this.lastPriceMs
     if (t === null) return null
     if (t === this.#latestMinute) return this.#minutes.get(t)!.close
-    const slot = this.#slots[this.#slotIndex(t)]
-    return typeof slot === 'object' ? this.#price(slot.close) : null
+    return this.liveLastPrice
   }
 
   #slotIndex(time: number): number {
@@ -198,6 +209,7 @@ export class Data {
   }
 
   bucket(startMs: number, duration: number): Bucket | null {
+    if (duration < MINUTE) return this.liveBucket(startMs, duration)
     if (this.pages.size && startMs < this.recentFirstMs! && this.#groups.has(duration) && aligned(startMs, duration)) {
       const page = this.pages.at(startMs)
       const end = startMs + duration
@@ -222,6 +234,14 @@ export class Data {
   }
 
   liveBucket(startMs: number, duration: number): Bucket | null {
+    // Seconds have no historical substitute. Read the retained ring directly
+    // (at most 30 slots) instead of caching another day at each resolution.
+    if (duration < MINUTE) {
+      if (!this.cursor || !DURATIONS.includes(duration) || duration % this.series.baseMs
+        || !aligned(startMs, duration) || this.firstMs! === this.cursor.closedBeforeMs
+        || startMs + duration <= this.firstMs! || startMs >= this.cursor.closedBeforeMs) return null
+      return this.#aggregate(startMs, duration)
+    }
     return this.#groups.get(duration)?.get(startMs) ?? null
   }
 
@@ -485,7 +505,7 @@ export class Data {
     }
   }
 
-  #aggregateDisplay(startMs: number, duration: number, first: number, frontier: number): Bucket {
+  #aggregateDisplay(startMs: number, duration: number, first: number, frontier: number, liveOnly = false): Bucket {
     const end = startMs + duration
     const truncated = startMs < first
     // A subscription can start partway through the first priced minute.
@@ -500,7 +520,7 @@ export class Data {
     for (let t = groupStart(Math.max(startMs, first), MINUTE); t < Math.min(end, frontier); t += MINUTE) {
       let live = this.liveBucket(t, MINUTE)
       if (live && t < first && first > this.firstMs!) live = this.#aggregate(t, MINUTE, first)
-      const historical = live?.state === 'complete' ? undefined : t < this.recentFirstMs!
+      const historical = liveOnly || live?.state === 'complete' ? undefined : t < this.recentFirstMs!
         ? this.pages.at(t)?.minutes.get(t) : this.#minutes.get(t)
       // A sparse quote snapshot can contain only a few seconds of a closed
       // minute. Use the published OHLC as a unit and keep evidence separate.
@@ -530,11 +550,11 @@ export class Data {
       }
     }
     // Preserve the original live aggregation when no minute context contributes.
-    const live = this.liveBucket(startMs, duration)
-    if (!hasHistory && (startMs >= first || first <= this.firstMs!)) {
-      bar = live?.bar ?? null
+    if (!liveOnly && !hasHistory) {
+      const live = this.liveBucket(startMs, duration)
+      if (startMs >= first || first <= this.firstMs!) bar = live?.bar ?? null
+      if (live?.state === 'forming') forming = true
     }
-    if (!hasHistory && live?.state === 'forming') forming = true
     const result: Bucket = {
       startMs, bar, truncated,
       state: forming ? 'forming' : incomplete ? 'incomplete' : sparse ? 'sparse' : 'complete',
@@ -546,22 +566,14 @@ export class Data {
     return result
   }
 
-  #partialState(startMs: number, duration: number, prices: Bar | null): Bucket['state'] {
-    if (!this.#quoteStream || !prices || MINUTE % this.series.baseMs !== 0) return 'incomplete'
-    // The 1m cache is built before its parents. A verified empty minute
-    // has coverage, but an absent or wholly unobserved minute does not.
-    if (duration > MINUTE) {
-      for (let t = startMs; t < startMs + duration; t += MINUTE) {
-        const minute = this.liveBucket(t, MINUTE)
-        if (!minute || minute.state === 'incomplete') return 'incomplete'
-      }
-    }
-    return 'sparse'
-  }
-
   #aggregate(startMs: number, duration: number, first = this.firstMs!): Bucket {
     const end = startMs + duration
     const frontier = this.cursor!.closedBeforeMs
+    // DURATIONS is ascending. Affected live minutes are already current,
+    // so even a four-hour candle never needs to rescan 14,400 seconds.
+    if (duration > MINUTE && this.#groups.has(MINUTE)) {
+      return this.#aggregateDisplay(startMs, duration, first, frontier, true)
+    }
     const truncated = startMs < first
     let incomplete = truncated
     let prices: Bar | null = null
@@ -583,9 +595,10 @@ export class Data {
         prices.volume += slot.volume
       }
     }
+    const sparse = this.#quoteStream && prices && MINUTE % baseMs === 0
     return {
       startMs, bar: prices && this.#bar(prices), truncated,
-      state: end > frontier ? 'forming' : incomplete ? this.#partialState(startMs, duration, prices) : 'complete',
+      state: end > frontier ? 'forming' : !incomplete ? 'complete' : sparse ? 'sparse' : 'incomplete',
     }
   }
 }

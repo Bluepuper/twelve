@@ -27,7 +27,7 @@
   white-space: nowrap;
   clip-path: inset(50%);
 }
-.wc-chart :is(button, input) { font: inherit; font-variant-numeric: tabular-nums; color: inherit; }
+.wc-chart :is(button, input, select) { font: inherit; font-variant-numeric: tabular-nums; color: inherit; }
 .wc-chart button {
   appearance: none;
   cursor: pointer;
@@ -37,8 +37,8 @@
   margin: 0;
   padding: 0;
 }
-.wc-chart :is(button, input, canvas):focus-visible { outline: 3px solid var(--wc-blue); outline-offset: 2px; }
-.wc-chart button:disabled { cursor: default; opacity: .57; }
+.wc-chart :is(button, input, select, canvas):focus-visible { outline: 3px solid var(--wc-blue); outline-offset: 2px; }
+.wc-chart :is(button, select):disabled { cursor: default; opacity: .57; }
 .wc-chart .wc-btn {
   display: inline-flex;
   justify-content: center;
@@ -80,11 +80,24 @@
 }
 .wc-segment { border-radius: 10px; padding: 3px; background: #f3f5f9; color: var(--wc-muted); }
 .wc-segment .wc-btn { min-height: 29px; padding: 0 12px; border-radius: 8px; }
-.wc-segment button:hover:enabled { background: #e5ebf6; color: var(--wc-ink); }
-.wc-segment button[aria-pressed=true] {
-  background: white;
+.wc-segment :is(button, .wc-timeframe-menu):hover:enabled { background-color: #e5ebf6; color: var(--wc-ink); }
+.wc-segment :is(button[aria-pressed=true], .wc-timeframe-menu.wc-selected) {
+  background-color: white;
   color: var(--wc-blue-text);
   box-shadow: 0 1px 4px #2337621c, 0 0 0 1px #23376209;
+}
+.wc-chart .wc-timeframe-menu {
+  appearance: none;
+  min-height: 29px;
+  width: 63px;
+  padding: 0 21px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: linear-gradient(45deg, transparent 50%, currentColor 50%) right 12px center / 4px 4px no-repeat,
+    linear-gradient(135deg, currentColor 50%, transparent 50%) right 8px center / 4px 4px no-repeat;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
 }
 .wc-chart [data-action=go-live] {
   margin-left: auto;
@@ -357,9 +370,7 @@
   .wc-symbol { font-size: 13px; }
   .wc-chart [data-action=go-live], .wc-segment .wc-btn { font-size: 12px; padding-inline: 7px; }
   .wc-quotes .wc-segment .wc-btn { padding-inline: 5px; }
-  .wc-reading { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .wc-quotes .wc-reading { font-size: 12px; }
-  .wc-quotes .wc-reading > span { grid-row: auto; grid-column: span 6; }
   .wc-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 5px; }
   .wc-changes-summary { grid-row: 2; grid-column: 1 / -1; margin-left: 0; font-size: 12px; }
   .wc-changes-summary:empty { display: none; }
@@ -577,6 +588,13 @@
   .wc-inspector .wc-changes-summary { order: 0; }
   .wc-inspector .wc-changes-summary:not(:empty) { font-size: 12px; }
 }
+@container (max-width: 510px) {
+  .wc-toolbar { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .wc-toolbar .wc-symbol { max-width: 100%; }
+  .wc-toolbar .wc-segment { grid-area: 2 / 1 / 3 / -1; }
+  .wc-toolbar .wc-segment > * { flex: 1; }
+  .wc-toolbar :is(.wc-reading, .wc-range-preview) { grid-row: 3; }
+}
 @container (max-width: 380px) {
   .wc-toolbar { column-gap: 4px; }
   .wc-toolbar .wc-symbol { font-size: 13px; }
@@ -588,6 +606,18 @@
   .wc-chart .wc-toolbar [data-action=go-live]::before { display: none; }
   .wc-quotes .wc-toolbar [data-action=timeframe] { padding-inline: 4px; }
 }
+@container (max-width: 360px) {
+  .wc-chart .wc-reading { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(1lh, auto); }
+  .wc-chart .wc-reading > span,
+  .wc-chart .wc-reading > span:nth-child(6) { grid-row: auto; grid-column: span 2; }
+  .wc-chart .wc-reading > .wc-time { grid-area: 1 / 1 / 2 / 4; }
+  /* Reserve the status cell even when empty so inspecting a gap never shifts OHLC. */
+  .wc-chart .wc-reading > .wc-quality { display: flex; grid-area: 1 / 4 / 2 / 7; justify-content: flex-end; }
+}
 @media (pointer: coarse) {
   .wc-range-panel .wc-btn:enabled { min-height: 40px; }
+  .wc-chart .wc-timeframe-menu { min-height: 40px; }
+}
+@media (forced-colors: active) {
+  .wc-chart .wc-timeframe-menu { appearance: auto; background: Canvas; padding-inline-end: 8px; }
 }

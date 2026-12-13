@@ -7,12 +7,12 @@ export type PointerMark = { x: number, y: number } | { timeMs: number, located?:
 type Guide = { timeMs: number, price?: number }
 export type Reading = {
   timeMs: number, bar: Bar | null, status: string, pointerPrice?: string, history?: Bucket['history']
-  coverage?: string
+  coverage?: string, durationMs?: number
 }
 const { grid, axis, accent, ink, up, down } = palette
 
 /** No numeric axes until a closed source bar establishes the scale. */
-function waitingForHistory({ ctx, width, height }: Surface, stale: boolean): void {
+function waitingForHistory({ ctx, width, height }: Surface, message: string): void {
   const x = Math.round(width / 2)
   const y = Math.round(height / 2) - 17
   ctx.save()
@@ -32,14 +32,17 @@ function waitingForHistory({ ctx, width, height }: Surface, stale: boolean): voi
   ctx.textAlign = 'center'
   ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif'
   ctx.fillStyle = ink
-  ctx.fillText(stale ? 'Waiting for a connection' : 'Loading chart…', x, y + 48)
+  ctx.fillText(message, x, y + 48, Math.max(1, width - 20))
   ctx.restore()
 }
 
-function timeInterval(msPerLabel: number): number {
-  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440, 2880, 4320, 7200, 10080, 20160]
-  return (steps.find(m => m * 60_000 >= msPerLabel) ?? 43200) * 60_000
-}
+// Use only multiples of the displayed duration. A 5m tick, for example,
+// would fall between the centers of 3m candles.
+const timeSteps = [
+  ...[1, 2, 5, 10, 15, 20, 30].map(s => s * 1000),
+  ...[1, 2, 3, 5, 6, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 7200, 10080, 20160]
+    .map(m => m * 60_000),
+]
 
 const coverageLabel = { forming: 'Forming', incomplete: 'Incomplete', sparse: 'Sparse quotes', complete: '' }
 
@@ -71,13 +74,14 @@ export class Plot {
   }
 
   draw(state: ChartState, dpr: number, mark: PointerMark | null, holdRange: boolean, guide?: Guide) {
-    const waiting = this.quotes && state.displayFrontierMs === null
-    if (this.quotes) this.canvas.classList.toggle('wc-waiting', waiting)
+    const tf = state.timeframeMs
+    const seconds = tf < 60_000
+    const waiting = (this.quotes || seconds) && state.displayFrontierMs === null
+    this.canvas.classList.toggle('wc-waiting', waiting)
     const s = surface(this.canvas, dpr)
     if (!s) return
     const { ctx, width, height } = s
     const view = state.viewport
-    const tf = state.timeframeMs
     const detail = state.candle
     const tick = state.series?.tickSize ?? .01
     const fmt = (v: number) => price(v, tick)
@@ -103,7 +107,8 @@ export class Plot {
     const w = this.plotWidth = Math.max(1, width - Math.max(this.gutter, width < 480 ? 66 : 78))
     const h = this.plotHeight = Math.max(1, height - 37)
     if (waiting) {
-      waitingForHistory(s, state.status.state === 'stale')
+      waitingForHistory(s, seconds ? 'Waiting for observed seconds'
+        : state.status.state === 'stale' ? 'Waiting for a connection' : 'Loading chart…')
       return {
         info: undefined,
         metrics: { width, height, plotWidth: w, plotHeight: h, visibleCount: 0, ...range, ...view },
@@ -121,7 +126,7 @@ export class Plot {
       const historical = detail.source === 'history' || detail.source === 'mixed'
       const label = this.quotes ? (state.detail.seen ? 'Pinned quotes' : 'Received quotes') : 'Observations'
       const selected = this.quotes && state.bucket(detail.startMs, detail.endMs - detail.startMs)
-      info = { timeMs: detail.startMs, bar: state.detail.now.bar,
+      info = { timeMs: detail.startMs, durationMs: detail.endMs - detail.startMs, bar: state.detail.now.bar,
         status: historical ? label : selected ? coverageLabel[selected.state] : '' }
     } else if (latest) info = reading(latest)
     const point = mark && ('timeMs' in mark ?
@@ -132,7 +137,7 @@ export class Plot {
       const bucket = state.bucket(t)
       const q = fmt(Math.round(yPrice(point.y, range, h) / tick) * tick)
       const located = mark && 'timeMs' in mark && mark.located && guide
-      if (!located) cross = { x: tx(t + tf / 2), y: point.y, time: clock(t), price: q }
+      if (!located) cross = { x: tx(t + tf / 2), y: point.y, time: clock(t, seconds), price: q }
       info = { ...(bucket ? reading(bucket) : { timeMs: t, bar: null, status: 'No data' }), pointerPrice: located ? undefined : q }
     }
     const selectX = detail ? tx((detail.startMs + detail.endMs) / 2) : -Infinity
@@ -147,15 +152,25 @@ export class Plot {
         ctx.fillRect(from, 0, to - from, h)
       }
     }
-    if (selected) {
+    if (detail) {
+      // A pinned hour can span the entire seconds view. Clip the highlight
+      // to the plot even if neither endpoint is on screen.
+      const from = Math.max(0, selectX - selectedWidth / 2)
+      const to = Math.min(w, selectX + selectedWidth / 2)
       ctx.fillStyle = '#e5eeff'
-      ctx.fillRect(Math.max(0, selectX - selectedWidth / 2), 0, Math.min(selectedWidth, w - selectX + selectedWidth / 2), h)
+      if (to > from) ctx.fillRect(from, 0, to - from, h)
+    }
+    if (selected) {
       ctx.fillStyle = accent
       ctx.fillRect(selectX - Math.min(16, selectedWidth) / 2, h - 3, Math.min(16, selectedWidth), 3)
     }
     ctx.font = font
-    const timeWidth = Math.ceil(ctx.measureText('00:00').width + 18)
-    const interval = Math.max(tf, timeInterval((timeWidth + (w < 320 ? 12 : 22)) * view.spanMs / w))
+    const selectedTime = detail && selected ? clock(detail.startMs, detail.endMs - detail.startMs < 60_000) : ''
+    const guideTime = guide ? clock(guide.timeMs, seconds || guide.timeMs % 60_000 !== 0, guide.timeMs % 1000 !== 0) : ''
+    const timeWidth = Math.ceil(Math.max(...[seconds ? '00:00:00' : '00:00', selectedTime, guideTime]
+      .map(label => ctx.measureText(label).width)) + 18)
+    const minStep = (timeWidth + (w < 320 ? 12 : 22)) * view.spanMs / w
+    const interval = timeSteps.find(ms => ms >= minStep && ms % tf === 0) ?? 30 * 86_400_000
     const labelX = (x: number) => clamp(x, timeWidth / 2 + 2, w - timeWidth / 2 - 2)
     const selX = labelX(selectX)
     const guideX = guide ? tx(guide.timeMs) : -Infinity
@@ -166,7 +181,7 @@ export class Plot {
     ctx.textAlign = 'center'
     // A sparse series can have just one quote candle, between widely spaced
     // ticks on a phone. Reserve its timestamp until an inspection takes over.
-    const quoteX = this.quotes && !cross && !showGuide && !selected && latest ? tx(latest.startMs + tf / 2) : -Infinity
+    const quoteX = (this.quotes || seconds) && !cross && !showGuide && !selected && latest ? tx(latest.startMs + tf / 2) : -Infinity
     const showQuoteTime = quoteX >= 0 && quoteX < w
     for (let t = Math.ceil((view.leftMs - tf / 2) / interval) * interval; t < view.leftMs + view.spanMs; t += interval) {
       // Align UTC ticks with the same candle centers as the selected time and crosshair.
@@ -176,10 +191,10 @@ export class Plot {
       if (((cross || showGuide) && Math.abs(x - cursorX) < timeWidth) || (selected && Math.abs(x - selX) < timeWidth)
         || (showQuoteTime && Math.abs(x - labelX(quoteX)) < timeWidth)) continue
       ctx.fillStyle = axis
-      ctx.fillText(this.quotes && t % 86_400_000 === 0 ? dayLabel(t) : clock(t), x, bottomY)
+      ctx.fillText(this.quotes && t % 86_400_000 === 0 ? dayLabel(t) : clock(t, seconds), x, bottomY)
     }
     ctx.fillStyle = axis
-    if (showQuoteTime && latest) ctx.fillText(clock(latest.startMs), labelX(quoteX), bottomY)
+    if (showQuoteTime && latest) ctx.fillText(clock(latest.startMs, seconds), labelX(quoteX), bottomY)
     ctx.fillText('UTC', rightX, bottomY)
     const step = priceStep(range, h, tick, 30)
     const first = Math.ceil(range.min / step)
@@ -268,9 +283,9 @@ export class Plot {
       badge(ctx, prefix + fmt(last), rightX, lastY, ink, '#fff', width - w - 9)
     }
     if (detail && selected && ((!cross && !showGuide) || Math.abs(selX - cursorX) >= timeWidth)) {
-      badge(ctx, clock(detail.startMs), selX, bottomY, accent, '#fff', timeWidth)
+      badge(ctx, selectedTime, selX, bottomY, accent, '#fff', timeWidth)
     }
-    if (showGuide && guide) badge(ctx, clock(guide.timeMs), cursorX, bottomY, accent, '#fff', timeWidth)
+    if (showGuide && guide) badge(ctx, guideTime, cursorX, bottomY, accent, '#fff', timeWidth)
     if (cross) {
       badge(ctx, cross.price, rightX, axisY(cross.y), accent, '#fff', width - w - 9)
       badge(ctx, cross.time, cursorX, bottomY, accent, '#fff', timeWidth)

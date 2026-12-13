@@ -42,7 +42,8 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
   const showMillis = base % 1000 !== 0
   const labelWidth = ctx.measureText(print(start)).width
   const labels = Math.max(1, Math.floor(w / (labelWidth + 16)))
-  const step = [1, 2, 3, 5, 10, 15, 30, 60, 90, 120, 180, 300, 450, 900].find(n => n >= count / labels) ?? count
+  const step = [1, 2, 3, 5, 10, 15, 30, 60, 90, 120, 180, 300, 450, 900, 1200, 1800, 3600, 7200]
+    .find(n => n >= count / labels) ?? count
   ctx.font = font
   for (let i = 0; i < count; i += step) {
     const t = start + i * base
@@ -50,8 +51,9 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
     const label = clock(t, true, showMillis)
     if (i > 0 && (px < labelWidth * 1.5 + 12 || px + labelWidth / 2 > w)) continue
     ctx.fillStyle = palette.axis
-    ctx.textAlign = i === 0 ? 'left' : 'center'
-    ctx.fillText(label, i === 0 ? 0 : px, height - 9)
+    const atEdge = i === 0 && px < labelWidth / 2
+    ctx.textAlign = atEdge ? 'left' : 'center'
+    ctx.fillText(label, atEdge ? 0 : px, height - 9)
     line(ctx, px, top, px, bottom, palette.grid)
   }
   ctx.textAlign = 'right'

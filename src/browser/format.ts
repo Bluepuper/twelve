@@ -17,13 +17,15 @@ export function earlierDay(time: number, frontier: number): boolean {
 }
 
 export function duration(ms: number): string {
+  if (ms >= 3_600_000 && ms % 3_600_000 === 0) return ms / 3_600_000 + 'h'
   return ms % 60_000 === 0 ? ms / 60_000 + 'm' : ms % 1000 === 0 ? ms / 1000 + 's' : ms + 'ms'
 }
 
 export function interval(start: number, end: number, reference?: number): string {
   const day = (t: number) => new Date(t).toISOString().slice(0, 10)
   const dates = day(start) !== day(end)
-  const label = (t: number) => (dates ? day(t) + ' ' : '') + clock(t, t % 60_000 !== 0, t % 1000 !== 0)
+  const seconds = end - start < 60_000
+  const label = (t: number) => (dates ? day(t) + ' ' : '') + clock(t, seconds || t % 60_000 !== 0, t % 1000 !== 0)
   const prefix = !dates && reference !== undefined && earlierDay(start, reference) ? dayLabel(start) + ' ' : ''
   return prefix + label(start) + '–' + label(end) + ' UTC'
 }

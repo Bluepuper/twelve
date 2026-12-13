@@ -1,4 +1,4 @@
-import { ChartState } from './core/index.js'
+import { ChartState, DURATIONS } from './core/index.js'
 import type { ChartWithRange, ChartOptions, Series, Status } from './core/index.js'
 import { button, clock, dayLabel, duration, earlierDay, el, precision, pressed, price, setText } from './browser/format.js'
 import { Plot, type Reading } from './browser/plot.js'
@@ -53,6 +53,20 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     b.addEventListener('click', () => setTimeframe(ms), { signal })
     return { b, ms }
   })
+  const more = el(frames, 'select', 'wc-timeframe-menu')
+  more.setAttribute('aria-label', 'More timeframes')
+  const placeholder = el(more, 'option', '', 'More')
+  placeholder.value = ''
+  placeholder.disabled = placeholder.hidden = true
+  const extraPeriods = DURATIONS.filter(ms => !periods.some(period => period.ms === ms)).map(ms => {
+    const option = el(more, 'option', '', duration(ms))
+    option.value = String(ms)
+    return { option, ms }
+  })
+  let renderedTimeframe: number | undefined
+  let renderedBase: number | undefined
+  more.addEventListener('change', () => setTimeframe(Number(more.value)), { signal })
+  updateTimeframes()
   const reading = el(toolbar, 'div', 'wc-reading')
   const time = el(reading, 'span', 'wc-time')
   const names = ['Open', 'High', 'Low', 'Close', quotes ? 'Quotes' : 'Volume']
@@ -114,8 +128,26 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
   function setTimeframe(ms: number): void {
     if (destroyed || ms === state.timeframeMs) return
     state.setTimeframe(ms)
+    updateTimeframes()
     gestures.reset()
     announce('')
+  }
+
+  function updateTimeframes(): void {
+    const tf = state.timeframeMs
+    const base = state.series?.baseMs
+    if (tf === renderedTimeframe && base === renderedBase) return
+    renderedTimeframe = tf
+    renderedBase = base
+    for (const { b, ms } of periods) {
+      pressed(b, ms === tf)
+      b.disabled = base !== undefined && ms % base !== 0
+    }
+    for (const { option, ms } of extraPeriods) option.disabled = base !== undefined && ms % base !== 0
+    more.disabled = extraPeriods.every(({ option }) => option.disabled)
+    const active = extraPeriods.find(({ ms }) => ms === tf)
+    more.value = active?.option.value ?? ''
+    more.classList.toggle('wc-selected', !!active)
   }
 
   function goLive(): void {
@@ -136,6 +168,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     const different = previous?.symbol !== series.symbol || previous.baseMs !== series.baseMs || previous.tickSize !== series.tickSize
     const input = state.setSeries(series)
     if (different && !destroyed) {
+      updateTimeframes()
       gestures.setRangeMode(false)
       gestures.reset()
       plot.reset()
@@ -185,7 +218,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
       return
     }
     const date = quotes && earlierDay(info.timeMs, state.displayFrontierMs!) ? dayLabel(info.timeMs) + ' ' : ''
-    setText(time, date + clock(info.timeMs) + ' UTC')
+    setText(time, date + clock(info.timeMs, (info.durationMs ?? state.timeframeMs) < 60_000) + ' UTC')
     setText(quality, info.status)
     quality.classList.toggle('wc-neutral', quotes && info.status !== 'Incomplete' && info.status !== 'Stale history')
     const context = info.history ? [info.coverage, 'No second-level evidence'].filter(Boolean).join(' · ') : ''
@@ -216,6 +249,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     }
     const series = state.series
     const tf = state.timeframeMs
+    updateTimeframes()
     const detail = state.detail
     const dpr = win.devicePixelRatio || 1
     // The selected locator belongs to the current summary. Refresh it before
@@ -234,15 +268,11 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
       setText(keyboardReading, step + (previewMs === null ? '' : ', ' + clock(previewMs) + ' UTC') +
         '. Arrows step one minute. Enter selects. Escape cancels.')
     } else updateReading(visible.info, series?.tickSize ?? .01)
-    for (const { b, ms } of periods) {
-      pressed(b, ms === tf)
-      const disabled = !!series && ms % series.baseMs !== 0
-      if (disabled !== b.disabled) b.disabled = disabled
-    }
     pressed(live, following)
+    const candle = state.candle
     for (const [key, value] of Object.entries({
       timeframeMs: String(tf), following: String(following), pinned: String(!!detail?.seen),
-      minute: state.candle ? clock(state.candle.startMs) : '', status: liveState,
+      minute: candle ? clock(candle.startMs, candle.endMs - candle.startMs < 60_000) : '', status: liveState,
       range: String(!!state.range), rangeMode: String(rangeMode),
       rangeStartMs: String(state.range?.startMs ?? ''), rangeEndMs: String(state.range?.endMs ?? ''),
     })) {

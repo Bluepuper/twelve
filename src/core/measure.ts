@@ -14,11 +14,15 @@ export function boundary(ms: number, data: Data | null): void {
   }
 }
 
-/** Candle reads visit at most 15 cached aggregates. Only a fixed measurement
+function counts(expected: number): Coverage {
+  return { expected, priced: 0, empty: 0, missing: 0, partial: 0, expired: 0, forming: 0, history: 0, live: 0 }
+}
+
+/** Candle reads visit at most 240 cached minutes. Only a fixed measurement
  * requests the extra pass over endpoint evidence, and excludes forming prices. */
 function summarize(data: Data, start: number, end: number, quotes: boolean, earliest: number, visit?: Visit) {
   const expected = MINUTE % data.series.baseMs === 0 ? (end - start) / MINUTE : 0
-  const coverage: Coverage = { expected, priced: 0, empty: 0, missing: 0, partial: 0, expired: 0, forming: 0, history: 0, live: 0 }
+  const coverage = counts(expected)
   const volume: VolumeSummary = { unit: quotes ? 'quotes' : 'volume', value: null, minutes: 0, partial: false }
   const frontier = data.displayFrontierMs!
   const first = data.displayFirstMs!
@@ -62,12 +66,35 @@ function summarize(data: Data, start: number, end: number, quotes: boolean, earl
   return { coverage, volume, stale }
 }
 
+// Seconds are inspected in units of the actual observation resolution. No
+// part of a published minute can establish a price or close a pending slot.
+function summarizeSlots(data: Data, bucket: Bucket, endMs: number, quotes: boolean) {
+  const { baseMs } = data.series
+  const coverage = counts((endMs - bucket.startMs) / baseMs)
+  for (let t = bucket.startMs; t < endMs; t += baseMs) {
+    const slot = data.read(t)
+    if (t >= data.cursor!.closedBeforeMs) coverage.forming++
+    else if (!slot && t >= data.liveOriginMs!) coverage.expired++
+    else if (!slot || 'missing' in slot) coverage.missing++
+    else if ('empty' in slot) coverage.empty++
+    else coverage.priced++
+  }
+  coverage.live = coverage.priced
+  const volume: VolumeSummary = {
+    unit: quotes ? 'quotes' : 'volume', minutes: 0,
+    value: bucket.bar?.volume ?? (coverage.empty ? 0 : null),
+    partial: coverage.priced + coverage.empty < coverage.expected,
+  }
+  return { coverage, volume, stale: false }
+}
+
 export function readCandle(data: Data, startMs: number, duration: number, quotes: boolean, earliest: number,
   change: CandleChange | null): CandleSummary | null {
   const bucket = data.bucket(startMs, duration)
   if (!bucket) return null
   const endMs = startMs + duration
-  const { coverage, volume, stale } = summarize(data, startMs, endMs, quotes, earliest)
+  const { coverage, volume, stale } = duration < MINUTE ? summarizeSlots(data, bucket, endMs, quotes)
+    : summarize(data, startMs, endMs, quotes, earliest)
   if (!coverage.expected) {
     // A coarse source cannot establish which individual minutes have prices.
     volume.value = bucket.bar?.volume ?? (bucket.state === 'complete' ? 0 : null)

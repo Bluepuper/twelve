@@ -1,7 +1,7 @@
 import { capture, captureSnapshot, Changes, observationChange } from './changes.js'
 import { Data, DAY, DURATIONS, validSeries, type Update } from './data.js'
 import { copyInspection, readEvidence, reevaluate, refresh, validateLevels } from './inspections.js'
-import { boundary, copyRange, measure, readCandle } from './measure.js'
+import { boundary, copyRange, measure, MINUTE, readCandle } from './measure.js'
 import { clampView, groupStart, zoomView } from './scales.js'
 import type {
   Bucket, CandleSummary, ChartOptions, Detail, Inspection, RangeReason, RangeSummary, Series, SeriesInput, Status, Viewport,
@@ -9,7 +9,7 @@ import type {
 
 function validateTimeframe(ms: number, series: Series | null): void {
   if (!DURATIONS.includes(ms) || (series && ms % series.baseMs !== 0)) {
-    throw new RangeError('Choose 1m, 5m or 15m divisible by the series resolution.')
+    throw new RangeError('Choose a supported timeframe divisible by the series resolution.')
   }
 }
 
@@ -37,6 +37,7 @@ export class ChartState {
   #view: Viewport
   #initialCount = 48
   #initialFit = true
+  #secondsZoomMs: number | null = null
   #detail: Detail | null = null
   #selectedMs: number | null = null
   #candleCache: CandleSummary | null | undefined
@@ -62,11 +63,25 @@ export class ChartState {
   get timeframeMs(): number { return this.#timeframeMs }
   get detail(): Detail | null { return this.#detail }
   get frontierMs(): number | null { return this.#data?.cursor?.closedBeforeMs ?? null }
-  get displayFrontierMs(): number | null { return this.#data?.displayFrontierMs ?? null }
-  get firstMs(): number | null { return this.#data?.displayFirstMs ?? null }
+  // Measurements always use the reconciled minute window, even while the
+  // chart is showing only retained observations or waiting for its first one.
+  get minuteFrontierMs(): number | null { return this.#data?.displayFrontierMs ?? null }
+  get minuteFirstMs(): number | null { return this.#data?.displayFirstMs ?? null }
+  get displayFrontierMs(): number | null {
+    if (this.#timeframeMs >= MINUTE) return this.minuteFrontierMs
+    return this.liveFirstMs === this.frontierMs ? null : this.frontierMs
+  }
+  get firstMs(): number | null {
+    if (this.#timeframeMs >= MINUTE) return this.minuteFirstMs
+    return this.liveFirstMs === this.frontierMs ? null : this.liveFirstMs
+  }
   get liveFirstMs(): number | null { return this.#data?.firstMs ?? null }
-  get lastPrice(): number | null { return this.#data?.lastPrice ?? null }
-  get lastPriceMs(): number | null { return this.#data?.lastPriceMs ?? null }
+  get lastPrice(): number | null {
+    return (this.#timeframeMs < MINUTE ? this.#data?.liveLastPrice : this.#data?.lastPrice) ?? null
+  }
+  get lastPriceMs(): number | null {
+    return (this.#timeframeMs < MINUTE ? this.#data?.liveLastPriceMs : this.#data?.lastPriceMs) ?? null
+  }
   get range(): RangeSummary | null { return this.#range }
   get rangeDraftMs(): number | null { return this.#rangeDraftMs }
   get candle(): CandleSummary | null {
@@ -102,6 +117,7 @@ export class ChartState {
       this.#range = null
       this.#earliestMs = Infinity
       this.#detail = null
+      this.#secondsZoomMs = null
       this.#view = this.#initialView()
       this.#initialFit = true
     }
@@ -121,9 +137,9 @@ export class ChartState {
     }
     const publish = (update: Update, history: boolean, prior: ReturnType<typeof capture>, oldEnd: number | null) => {
       this.#status = { state: 'live' }
-      this.#earliestMs = Math.min(this.#earliestMs, this.firstMs!)
+      this.#earliestMs = Math.min(this.#earliestMs, this.minuteFirstMs!)
       this.#changes.commit(this.#data!, prior, history && oldEnd !== null ? 'recovery' : 'stream')
-      const expired = this.#onCommit(update, history)
+      const expired = this.#onCommit(update, history, oldEnd !== this.frontierMs)
       const reason = this.#refreshRange(prior.first, history ? undefined : update, oldEnd)
       this.#changed()
       if (reason && valid()) this.#notifyRange(reason)
@@ -151,25 +167,27 @@ export class ChartState {
         const prior = capture(this.#data!)
         if (!this.#data!.setMinutes(history)) return false
         this.#prunePages()
-        this.#earliestMs = Math.min(this.#earliestMs, this.firstMs!)
+        this.#earliestMs = Math.min(this.#earliestMs, this.minuteFirstMs!)
         this.#changes.commit(this.#data!, prior, 'history')
         this.#candleCache = undefined
         const reason = this.#refreshRange(prior.first)
-        this.#view = this.#clamp(this.#initialFit ? this.#initialView() : this.#view)
-        this.#initialFit = false
+        if (this.#timeframeMs >= MINUTE) {
+          this.#view = this.#clamp(this.#initialFit ? this.#initialView() : this.#view)
+          this.#initialFit = false
+        }
         this.#changed()
         if (reason && valid()) this.#notifyRange(reason)
         return true
       },
       setMinutePage: (beforeMs, page) => {
         if (!valid()) return 'rejected'
-        const first = this.firstMs
+        const first = this.minuteFirstMs
         const result = this.#data!.setMinutePage(beforeMs, page)
         if (result !== 'loaded') return result
         // Pages establish a baseline. Keep the live cursor, viewport and
         // evidence untouched, including when the user reverses direction.
         this.#prunePages()
-        this.#earliestMs = Math.min(this.#earliestMs, this.firstMs!)
+        this.#earliestMs = Math.min(this.#earliestMs, this.minuteFirstMs!)
         this.#candleCache = undefined
         const reason = this.#range && this.#range.startMs < beforeMs && this.#range.endMs > beforeMs - DAY
           ? this.#refreshRange(first) : null
@@ -188,7 +206,7 @@ export class ChartState {
       disconnected: stale,
     })
     this.#revoke = revoke
-    this.#status = { state: this.displayFrontierMs === null ? 'loading' : 'stale' }
+    this.#status = { state: this.minuteFrontierMs === null ? 'loading' : 'stale' }
     this.#changed()
     if (rangeRemoved && valid()) this.#notifyRange('series')
     if (removed && valid()) this.#options.onPinCleared?.('series')
@@ -196,11 +214,13 @@ export class ChartState {
     return input
   }
 
-  #onCommit(update: Update, history: boolean): boolean {
+  #onCommit(update: Update, history: boolean, advanced: boolean): boolean {
     this.#prunePages()
     this.#candleCache = undefined
     if (this.#selectedMs !== null && this.#selectedMs + this.#timeframeMs <= this.firstMs!) this.#selectedMs = null
-    this.#view = this.#clamp(this.#view)
+    // A correction may remove the latest price without moving the frontier.
+    // It must not scroll the viewport back to a much earlier quote.
+    if (this.#timeframeMs >= MINUTE || advanced) this.#view = this.#clamp(this.#view)
     const detail = this.#detail
     if (!detail) return false
     if (this.liveFirstMs! > this.#coveredFromMs) {
@@ -228,7 +248,7 @@ export class ChartState {
   #refreshRange(oldFirst: number | null, update?: Update, oldEnd?: number | null): RangeReason | null {
     if (!this.#range) return null
     const { startMs, endMs } = this.#range
-    const first = this.firstMs!
+    const first = this.minuteFirstMs!
     if (endMs <= first) {
       this.#range = null
       return 'expired'
@@ -254,7 +274,7 @@ export class ChartState {
     const startMs = Math.min(a, b)
     const endMs = Math.max(a, b)
     if (startMs === endMs || endMs - startMs > DAY) throw new RangeError('Choose distinct boundaries up to one day apart.')
-    const window = this.firstMs === null ? null : this.#data!.windowAt((startMs + endMs) / 2)
+    const window = this.minuteFirstMs === null ? null : this.#data!.windowAt((startMs + endMs) / 2)
     if (!window || endMs <= window.first || startMs >= window.end) {
       throw new RangeError('Choose a range overlapping displayed history.')
     }
@@ -400,7 +420,7 @@ export class ChartState {
   }
 
   #initialView(): Viewport {
-    return { leftMs: 0, spanMs: this.#initialCount * this.#timeframeMs, following: true }
+    return { leftMs: 0, spanMs: Math.min(this.#initialCount * this.#timeframeMs, this.#maxSpan()), following: true }
   }
 
   #prunePages(): void {
@@ -412,18 +432,39 @@ export class ChartState {
     this.#data.pages.prune(this.#view, keep)
   }
 
+  #maxSpan(): number {
+    // Bound the number of on-demand reads even when zooming out a full day.
+    return this.#timeframeMs < MINUTE ? 1_440 * this.#timeframeMs : DAY + 3 * this.#timeframeMs
+  }
+
+  #windowAt(anchor: number) {
+    return this.#timeframeMs < MINUTE
+      ? { first: this.liveFirstMs!, end: this.frontierMs! } : this.#data!.windowAt(anchor)
+  }
+
   #clamp(view: Viewport, anchor = view.leftMs + view.spanMs / 2): Viewport {
     const frontier = this.displayFrontierMs
     if (frontier === null) return view
-    const { first, end } = this.#data!.windowAt(view.following ? frontier : anchor)
-    return clampView({ ...view, spanMs: Math.min(view.spanMs, DAY + 3 * this.#timeframeMs) },
-      this.#timeframeMs, first, end)
+    const { first, end } = this.#windowAt(view.following ? frontier : anchor)
+    const tf = this.#timeframeMs
+    let { spanMs } = view
+    if (tf < MINUTE && view.following) {
+      // A delayed next quote can close one observation followed by a long
+      // gap. Widen only until the user's requested span has a price again.
+      spanMs = this.#secondsZoomMs ?? this.#initialCount * tf
+      const last = this.lastPriceMs
+      if (this.#options.quoteStream && last !== null) {
+        spanMs = Math.max(spanMs, groupStart(frontier, tf) + 3 * tf - groupStart(last, tf))
+      }
+    }
+    return clampView({ ...view, spanMs: Math.min(spanMs, this.#maxSpan()) }, tf, first, end)
   }
 
   fit(count: number): void {
     if (!Number.isFinite(count) || count < 1 || this.#destroyed) return
     this.#initialCount = count
     this.#initialFit = true
+    this.#secondsZoomMs = null
     this.#view = this.#clamp(this.#initialView())
     this.#changed()
   }
@@ -431,15 +472,21 @@ export class ChartState {
   setTimeframe(ms: number): void {
     if (this.#destroyed || ms === this.#timeframeMs) return
     validateTimeframe(ms, this.series)
+    const { leftMs, spanMs, following } = this.#view
+    // Keep ordinary minute switches anchored to the same UTC window. Refit
+    // for seconds and for large changes to or from a 30m or longer chart.
+    const refit = this.#timeframeMs < MINUTE || ms < MINUTE
+      || (this.#timeframeMs >= 30 * MINUTE && spanMs > 2 * this.#initialCount * ms)
+      || (ms >= 30 * MINUTE && spanMs < 6 * ms)
     this.#timeframeMs = ms
-    this.#initialFit = false
+    this.#secondsZoomMs = null
+    this.#initialFit = refit && following
     if (!this.#detail?.seen) {
       this.#detail = null
       this.#selectedMs = null
       this.#candleCache = undefined
     }
-    const { leftMs, spanMs, following } = this.#view
-    const nextSpan = Math.max(spanMs, 6 * ms)
+    const nextSpan = refit ? this.#initialView().spanMs : Math.max(spanMs, 6 * ms)
     this.#view = this.#clamp({ leftMs: leftMs + (spanMs - nextSpan) / 2, spanMs: nextSpan, following })
     this.#changed()
   }
@@ -457,9 +504,10 @@ export class ChartState {
     if (![oldX, newX, factor, width].every(Number.isFinite) || factor <= 0 || width <= 0 || this.displayFrontierMs === null) return
     this.#initialFit = false
     const { leftMs, spanMs } = this.#view
-    const { first, end } = this.#data!.windowAt(leftMs + spanMs / 2)
-    const capped = Math.min(factor, (DAY + 3 * this.#timeframeMs) / spanMs)
+    const { first, end } = this.#windowAt(leftMs + spanMs / 2)
+    const capped = Math.min(factor, this.#maxSpan() / spanMs)
     this.#view = zoomView(this.#view, this.#timeframeMs, first, end, oldX, newX, capped, width)
+    if (this.#timeframeMs < MINUTE) this.#secondsZoomMs = this.#view.spanMs
     this.#changed()
     if (factor > 1 || oldX !== newX) this.requestHistory(newX >= oldX)
   }
@@ -467,7 +515,8 @@ export class ChartState {
   // Navigation is the only trigger. On the way back, request the page
   // ending one day after the loaded edge, or at the next resident region.
   requestHistory(earlier: boolean): void {
-    if (!this.#options.onHistoryEdge || this.displayFrontierMs === null || 60_000 % this.series!.baseMs) return
+    if (this.#timeframeMs < MINUTE || !this.#options.onHistoryEdge || this.displayFrontierMs === null
+      || MINUTE % this.series!.baseMs) return
     const { leftMs, spanMs } = this.#view
     const { first, end } = this.#data!.windowAt(leftMs + spanMs / 2)
     const margin = Math.min(spanMs / 4, DAY / 12)

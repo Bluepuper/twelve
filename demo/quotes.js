@@ -120,6 +120,7 @@ function mountQuotes(element, endpoint, overrides) {
   let historyProblem = ''
   let pageNotice = ''
   let exploring = false
+  let subMinute = false
   let loadingEdge
   let input
   const pages = historyPager({
@@ -147,8 +148,9 @@ function mountQuotes(element, endpoint, overrides) {
     const context = staleHistory ? 'Stale history. ' : historyProblem
     const live = offline ? 'Disconnected. Reconnect to resume live quotes.'
       : problem ? problem + (stopped ? '' : ' Retrying…')
-      : ready ? 'Quotes can share a timestamp. Stripes mark minutes with no prices.'
+      : ready ? 'Quotes can share a timestamp. Stripes mark gaps in prices.'
       : receiving ? 'A later provider timestamp closes the first second.'
+      : subMinute && hasHistory ? 'Waiting for a live quote. Minute history has no second-by-second prices.'
       : hasHistory ? 'Showing closed minutes while we wait for a live quote.'
       : 'Waiting for the first BTC/USD quote from Twelve Data.'
     notice.textContent = context + (offline || problem || stopped ? live : pageNotice || live)
@@ -215,8 +217,10 @@ function mountQuotes(element, endpoint, overrides) {
         sync()
       }
     },
-    onDraw({ following, height, plotWidth, plotHeight }) {
-      if (following && exploring) {
+    onDraw({ following, timeframeMs, height, plotWidth, plotHeight }) {
+      const seconds = timeframeMs < 60_000
+      if (seconds !== subMinute || (following && exploring)) {
+        subMinute = seconds
         exploring = false
         pageNotice = ''
         sync()

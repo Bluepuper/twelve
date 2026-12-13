@@ -27,11 +27,15 @@ Set `TWELVE_DATA_API_KEY` as a Production environment variable in the Vercel pro
 
 The first viewer starts one [time series request](https://twelvedata.com/docs/market-data/time-series) and one [price subscription](https://twelvedata.com/docs/websocket/websocket-getting-started) in parallel. The chart draws the latest 24 hours of closed minutes as soon as they arrive. In the [measured run](evidence/history/README.md), 57 candles appeared in **2.346 s cold** and **77 ms warm**, before the first quote on either page.
 
-**Explore older prices.** Drag the chart to the right, scroll horizontally toward earlier times or press Page Up. Near the oldest candle the chart loads the preceding 24 hours automatically, keeping your position and zoom. Continue panning as far back as the provider has data. Switching to 5m or 15m reuses the same minutes. **Go live** returns to the latest prices. The chart shows up to one day at a time.
+**Choose a candle interval.** Use the **1m**, **5m** and **15m** shortcuts. Open **More** for **1s, 5s, 10s, 15s, 30s, 3m, 30m, 1h, 2h and 4h**. Switching intervals keeps your pinned candle and measured range.
+
+**Second-by-second charts** use up to one day of recorded quotes. Candles appear once the first observed second closes. Gaps remain where no prices were observed because published minutes cannot supply individual seconds.
+
+**Explore older prices.** On minute and hour charts, drag the chart to the right, scroll horizontally toward earlier times or press Page Up. Near the oldest candle the chart loads the preceding 24 hours automatically, keeping your position and zoom. Continue panning as far back as the provider has data. All minute and hour intervals reuse the same minutes. **Go live** returns to the latest prices. The chart shows up to one day at a time.
 
 **Last quote** shows the latest BTC/USD price and its provider timestamp in UTC. The price can change several times at the same timestamp. Only a later timestamp closes a second. The chart rounds prices to cents and counts received quotes. Live coverage remains unverified.
 
-**Sparse quotes** means a closed candle has prices for each minute but some seconds are unobserved. Even 60 quotes can share a single timestamp. Choose a closed live candle to inspect the available seconds and pin them. **History** and **Mixed** candles include published minute prices, so they show a dash for the quote count and cannot establish the order of two observations. An amber underline marks missing minutes within a priced candle. Stripes mark a gap with no prices.
+**Sparse quotes** means a closed candle has prices but some seconds are unobserved. Even 60 quotes can share a single timestamp. Choose a closed live candle to inspect the available seconds and pin them. **History** and **Mixed** candles include published minute prices, so they show a dash for the quote count and cannot establish the order of two observations. An amber underline marks missing minutes within a priced candle. Stripes mark a gap with no prices.
 
 ### History requests and recovery
 
@@ -86,6 +90,8 @@ Both live checks use the configured key. Disconnect live viewers and run the che
 ## Use the chart library
 
 The chart uses UTC milliseconds and half-open time ranges. Each call to `setSeries` creates a new input handle. Call `input.setHistory(snapshot)` once per handle for the closed observation stream, then `input.push(event)` for contiguous updates. Optional `input.setMinutes({ symbol, bars, stale })` accepts closed minute OHLC before or after the snapshot and can refresh independently. Pair `onHistoryEdge` with `input.setMinutePage(beforeMs, page)` to [page through history](docs/engine.md#paging-through-history). Both minute inputs leave the live cursor, status and retries alone. Rebinding the same series preserves the view, range and pin. See the [demo host](demo/quotes.js).
+
+Pass the candle width in milliseconds to `init` or `chart.setTimeframe`. For example, use `timeframeMs: 1_000` for a one-second chart and `chart.setTimeframe(5_000)` to switch to five seconds. The interval must be a [supported multiple of the series resolution](docs/engine.md#candle-intervals).
 
 ### Range API
 

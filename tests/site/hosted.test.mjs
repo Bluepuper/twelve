@@ -197,6 +197,39 @@ for (const [device, options] of Object.entries({
   })
 }
 
+test('second charts wait for a closed observation and reuse the live connection', { timeout: 15_000 }, async t => {
+  const site = await hosted(t, {}, () => ({ json: { twelveData: true } }))
+  const { page } = site
+  await page.goto(origin)
+  const send = await site.nextSocket()
+  send({ type: 'minutes', data: { symbol, stale: false, bars: published } })
+  const canvas = page.locator('.wc-main')
+  const notice = page.locator('#market-notice')
+  await notice.filter({ hasText: /Showing closed minutes/ }).waitFor()
+  const intervals = page.getByRole('combobox', { name: 'More timeframes' })
+  await intervals.selectOption('1000')
+  await notice.filter({ hasText: /Minute history has no second-by-second prices/ }).waitFor()
+  await page.locator('.wc-main.wc-waiting').waitFor()
+  assert.deepEqual(await renderedCandles(canvas), [])
+
+  send({ type: 'quote', price: 94_121.25, timestampMs: minute })
+  await notice.filter({ hasText: /later provider timestamp/ }).waitFor()
+  assert.deepEqual(await renderedCandles(canvas), [])
+  send(snapshot)
+  await page.locator('.wc-time').filter({ hasText: '10:42:00 UTC' }).waitFor()
+  assert.equal((await renderedCandles(canvas)).length, 1)
+  assert.deepEqual(await page.locator('.wc-reading b').allTextContents(),
+    ['94121.25', '94123.45', '94121.25', '94123.45', '2'])
+  await intervals.selectOption('5000')
+  await page.locator('.wc-quality').filter({ hasText: 'Forming' }).waitFor()
+  await site.click('1m')
+  await page.locator('.wc-chart[data-timeframe-ms="60000"]').waitFor()
+  assert.equal((await renderedCandles(canvas)).length, published.length + 1)
+  assert.equal(site.sockets.length, 1)
+  assert.equal(site.checks(), 1)
+  assert.deepEqual(site.errors, [])
+})
+
 test('older candles use the hosted endpoint without reopening the feed', { timeout: 15_000 }, async t => {
   const site = await hosted(t, {}, () => ({ json: { twelveData: true } }))
   const { page } = site

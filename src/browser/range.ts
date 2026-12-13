@@ -7,7 +7,7 @@ const percent = (ratio: number | null) => ratio === null ? 'Unavailable' :
 const gapName = {
   missing: 'Missing', partial: 'Partial', expired: 'Expired', forming: 'Forming', empty: 'Verified empty',
 }
-type Location = { timeMs: number, price?: number }
+type Location = { timeMs: number, price?: number, close?: boolean }
 
 /** Keep the panel mounted. A stream update can change a value while the user
  * has a navigation button focused or is choosing a replacement interval. */
@@ -94,13 +94,29 @@ export class RangePanel {
       this.resetLocation()
       this.selected = target
       pressed(target, true)
-      gestures.locate(point.timeMs, [this.peak, this.trough, this.recovery].includes(target))
+      if (this.needsMinutes(point)) {
+        gestures.reset()
+        state.setTimeframe(60_000)
+      }
+      gestures.locate(point.timeMs, !!point.close)
       this.announce('')
     }, { signal })
   }
 
   get location(): Location | undefined {
-    return this.selected && this.locations.get(this.selected)
+    const point = this.selected && this.locations.get(this.selected)
+    return point && !this.needsMinutes(point) ? point : undefined
+  }
+
+  // A published extreme has a minute timestamp, even when observations
+  // overlap that minute. Never place its price on a particular second.
+  private needsMinutes(point: Location): boolean {
+    const { timeframeMs, firstMs, displayFrontierMs } = this.state
+    if (timeframeMs >= 60_000) return false
+    const t = point.timeMs - (point.close ? 1 : 0)
+    if (firstMs === null || displayFrontierMs === null || t < firstMs || t >= displayFrontierMs) return true
+    if (this.state.bucket(Math.floor(t / 60_000) * 60_000, 60_000)?.history) return true
+    return !!point.close && !this.state.bucket(Math.floor(t / timeframeMs) * timeframeMs)?.bar
   }
 
   resetLocation(): void {
@@ -117,7 +133,7 @@ export class RangePanel {
   private point(control: HTMLButtonElement, name: string, point: PricePoint | null, fine = false): void {
     control.hidden = !point
     if (!point) return
-    this.locations.set(control, point)
+    this.locations.set(control, { ...point, close: !fine })
     const time = clock(point.timeMs, fine && point.timeMs % 60_000 !== 0, point.timeMs % 1000 !== 0)
     const value = price(point.price, this.state.series!.tickSize)
     if (!control.firstChild) {
@@ -152,7 +168,7 @@ export class RangePanel {
     const { startMs, endMs, coverage, drawdown, open, close, returnRatio } = summary
     const tick = this.state.series!.tickSize
     const value = (n: number | null) => n === null ? '–' : price(n, tick)
-    setText(this.time, interval(startMs, endMs, this.state.displayFrontierMs!))
+    setText(this.time, interval(startMs, endMs, this.state.minuteFrontierMs!))
     this.time.title = new Date(startMs).toISOString() + ' to ' + new Date(endMs).toISOString() + ' (exclusive)'
     setText(this.result, percent(returnRatio))
     setText(this.drawdownLabel, drawdown?.observed ? 'Observed drawdown' : 'Drawdown')
@@ -164,7 +180,7 @@ export class RangePanel {
     this.recovery.hidden = !drawdown || drawdown.recovery === 'not-needed'
     this.recovery.disabled = !recovered
     if (recovered) {
-      this.locations.set(this.recovery, { timeMs: drawdown.recoveryMs! })
+      this.locations.set(this.recovery, { timeMs: drawdown.recoveryMs!, close: true })
       setText(this.recovery, 'Peak to recovery · ' + duration(drawdown.durationMs!) + ' at ' + clock(drawdown.recoveryMs!))
     } else setText(this.recovery, drawdown?.recovery === 'unknown' ? 'Recovery unknown' : 'No recovery in range')
     pressed(this.recovery, this.selected === this.recovery)
@@ -181,14 +197,17 @@ export class RangePanel {
   render(): void {
     const { rangeMode, previewMs } = this.gestures
     const { range, rangeDraftMs: first, series } = this.state
-    const disabled = !series || 60_000 % series.baseMs !== 0 || this.state.firstMs === null
+    const disabled = !rangeMode && (!series || 60_000 % series.baseMs !== 0 || this.state.firstMs === null)
     if (this.mode.disabled !== disabled) this.mode.disabled = disabled
     pressed(this.mode, rangeMode)
     if (this.preview.hidden === rangeMode) this.preview.hidden = !rangeMode
     if (rangeMode) setText(this.preview, (first === null ? 'First' : clock(first) + ' → Second') +
       (previewMs === null ? ' boundary' : ' · ' + clock(previewMs) + ' UTC') + ' · ← → 1m · Enter to set · Esc to cancel')
     // Both a draft and pointer motion leave the accepted measurement alone.
-    if (range === this.current) return
+    if (range === this.current) {
+      if (this.selected && !this.location) this.resetLocation()
+      return
+    }
     const active = this.summary.ownerDocument.activeElement as HTMLElement | null
     const restore = this.summary.contains(active)
     this.locations.clear()

@@ -66,13 +66,26 @@ The live host calls `setSeries` with `BTC/USD`, a one-second base and a one-cent
 
 Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and both selections. Changing any of them clears data, draft, measurement, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithRange`, which extends `ChartWithMinutes`, and returns a `SeriesInput` with `setMinutes` and `setMinutePage`.
 
+## Candle intervals
+
+`timeframeMs` and `chart.setTimeframe(ms)` accept the same UTC candle widths. Each must be an exact multiple of the series' `baseMs`. The controls disable incompatible choices. Passing an unsupported width to the API throws `RangeError` and leaves the current chart intact.
+
+| Candle widths | Price inputs |
+| --- | --- |
+| 1s, 5s, 10s, 15s, 30s | Retained observation slots from `setHistory` and `push` |
+| 1m, 3m, 5m, 15m, 30m, 1h, 2h, 4h | Observations and, for minute-compatible series, published UTC minutes |
+
+For example, `chart.setTimeframe(5_000)` groups a one-second series into intervals such as [10:42:05, 10:42:10). The candle uses the five slots starting at :05 through :09. A correction at :10 belongs to the next candle. If a published minute overlaps those slots, the seconds chart still shows just the recorded observations. Its price marker and navigation follow the observation window. Panning here never requests older minute pages.
+
+The viewport spans up to 1,440 sub-minute candles at a time. Changing the candle width keeps the original UTC bounds of a pin or measurement. Ranges still snap to whole minutes and drawdown still uses one-minute closes. Locating a range value switches the chart to 1m if the value depends on published minute history or falls outside the retained observations.
+
 ## Closed minute context
 
 For a series whose base divides one minute, a host can send a complete set of closed UTC minutes with `input.setMinutes({ symbol, bars, stale })` on either side of the live snapshot. Each price must align with the series tick. Supply one bar per available opening time and omit gaps. The host determines which minutes have closed. The core validates and copies up to 1,440 unique minutes spanning at most one day. A malformed set or a regressing minute end returns false atomically. With paging enabled, a refresh replaces the minutes within its bounds and retains older pages.
 
-The chart can draw, pan and zoom as soon as either source supplies data. The displayed time range includes both. `onDraw.frontierMs` and `onStatus` describe only the live evidence stream. Before that stream synchronizes, a chart can display prices with a null live frontier. The `minutes` and `history-error` messages on `/twelve` never reset retries or satisfy a heartbeat.
+Minute and hour charts can draw, pan and zoom as soon as either source supplies data. Their displayed time range includes both. `onDraw.frontierMs` and `onStatus` describe only the live evidence stream. Before that stream synchronizes, a chart can display published prices with a null live frontier. The `minutes` and `history-error` messages on `/twelve` never reset retries or satisfy a heartbeat.
 
-The core keeps minute bars separate from the rolling, time-indexed observation array. The array grows with accepted slots up to one day of coverage and distinguishes missing slots from verified empty slots. The core builds 1m, 5m and 15m candles in UTC order, choosing one price source per minute regardless of arrival order.
+The core keeps minute bars separate from the rolling, time-indexed observation array. The array grows with accepted slots up to one day of coverage and distinguishes missing slots from verified empty slots. The core builds minute and hour candles in UTC order, choosing one price source per minute regardless of arrival order.
 
 - A complete live minute takes precedence, including corrections. A fully verified empty minute stays empty.
 - With `quoteStream: true`, a published closed minute supplies all four prices when the live stream covers only part of that minute. This also applies when the live frontier is still inside the published minute. Without a matching published candle, the chart shows the available observations.
@@ -102,7 +115,7 @@ The relay uses Twelve Data’s `end_date` and excludes the boundary minute. Each
 
 Pass the response to `input.setMinutePage(beforeMs, page)` on the handle that requested it. All rows must fall in `[beforeMs − 86_400_000, beforeMs)`. An invalid page or an obsolete handle returns `'rejected'` without changing the chart. An empty page returns `'end'`. A successful load returns `'loaded'` and preserves the UTC position, span and follow state.
 
-The chart keeps up to one day in view and four nearby pages in memory. Each page owns its minute prices and caches 1m, 5m and 15m candles as they are read. Evicting the farthest unused page releases all of them. A measurement, draft or selected candle can keep its pages beyond that budget. Revisiting an evicted page requests it again.
+The chart keeps up to one day in view and four nearby pages in memory. Each page owns its minute prices and caches minute and hour candles as they are read. Evicting the farthest unused page releases all of them. A measurement, draft or selected candle can keep its pages beyond that budget. Revisiting an evicted page requests it again.
 
 **Go live** uses a separate recent window. Page boundaries stay fixed as the latest day refreshes. The chart keeps the minutes between the previous page boundary and the latest day until they form a full page, then moves that page into the same bounded cache. This avoids requesting nearly identical days when the live feed advances by a few minutes. Live observation retention and the maximum measurement duration remain one day.
 
@@ -138,11 +151,11 @@ For example, minute closes of 100, 120, 90, 115 and 120 lose 25% from the second
 
 ## Aggregation and inspections
 
-Keep one symbol per chart. For duration `D` of 1m, 5m or 15m, group starts by `floor(t / D) × D`. Scan each group for first open, maximum high, minimum low, last close and summed volume. Recompute affected groups on replacement or expiry so an old high can decrease. Distinguish forming, closed incomplete and closed complete groups. Flag truncated boundaries and leave intervals without prices blank.
+Keep one symbol per chart. For each supported duration `D`, group starts by `floor(t / D) × D`. Scan each group for first open, maximum high, minimum low, last close and summed volume. Recompute affected groups on replacement or expiry so an old high can decrease. Distinguish forming, closed incomplete and closed complete groups. Flag truncated boundaries and leave intervals without prices blank.
 
-**Ordinary inspection.** A hover, tap or keyboard selection reads its UTC interval, OHLC and supported volume, closed or forming state, coverage and latest accepted change. A closed interval can have incomplete coverage. Explicit missing evidence has no known price. A verified empty interval has no trades. Hover reads at most the displayed candle’s cached minute buckets.
+**Ordinary inspection.** A hover, tap or keyboard selection reads its UTC interval, OHLC and supported volume, closed or forming state, coverage and latest accepted change. A closed interval can have incomplete coverage. Explicit missing evidence has no known price. A verified empty interval has no trades. For sub-minute candles, coverage counts source slots. On minute and hour charts with a minute-compatible base, coverage counts minutes.
 
-**Latest change.** Each affected retained 1m, 5m and 15m candle keeps its most recently accepted difference, including unpinned candles. The record contains before and after values, the affected minute or finer slot, and the parent comparison. A new slot records newly closed observations. A missing observation filled later is a backfill. A change to overlapping observations can be received via stream or first seen during recovery. Multiple simultaneous differences use a count and the earliest affected UTC slot as a representative. This says nothing about their arrival order. Historical price changes are history refreshes. Live evidence taking precedence over history is a source change. Stale-only refreshes, duplicate deliveries, rejected snapshots and invalid handles add no revision. Initial data establishes a baseline.
+**Latest change.** Each affected retained candle keeps its most recently accepted difference, including unpinned candles. The record contains before and after values, the affected minute or finer slot, and the parent comparison. A new slot records newly closed observations. A missing observation filled later is a backfill. A change to overlapping observations can be received via stream or first seen during recovery. Multiple simultaneous differences use a count and the earliest affected UTC slot as a representative. This says nothing about their arrival order. Historical price changes are history refreshes. Live evidence taking precedence over history is a source change. Stale-only refreshes, duplicate deliveries, rejected snapshots and invalid handles add no revision. Initial data establishes a baseline.
 
 **Which came first?** Selecting a closed candle and setting two prices invokes `chart.inspect(startMs, upper, lower)`, returning a copied `Inspection`. Require tick-aligned `lower < open < upper` when selecting the interval. Flag an observed open preceded by missing slots as provisional. A gap remains inspectable even when there is no price for a level comparison.
 

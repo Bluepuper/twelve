@@ -20,19 +20,34 @@ function equivalent(old: Slot, raw: Slot, tickSize: number): boolean {
     && (['open', 'high', 'low', 'close'] as const).every(key => ticks(old[key], tickSize) === ticks(raw[key], tickSize))
 }
 
-/** The store replaces aggregates rather than mutating them. Retain just those
- * references for a commit. A push needs at most one bucket per timeframe. */
+// Only revisions to accepted observations need sub-minute comparisons.
+// A published history refresh or a newly arriving slot cannot revise them.
+function captureSlot(data: Data, previous: Before, slot: Slot): void {
+  previous.slots.push(slot)
+  for (const duration of DURATIONS) {
+    if (duration >= MINUTE) break
+    if (duration % data.series.baseMs) continue
+    const start = groupStart(slot.startMs, duration)
+    let parents = previous.parents.get(duration)
+    if (!parents) previous.parents.set(duration, parents = new Map())
+    if (!parents.has(start)) parents.set(start, data.liveBucket(start, duration)!)
+  }
+}
+
+/** The store replaces minute aggregates rather than mutating them. Retain
+ * just their references for a commit. A push needs at most one per timeframe. */
 export function capture(data: Data, touchedMs?: number): Before {
   const first = data.recentFirstMs
   const liveFirst = data.firstMs
   const parents: Groups<Bucket> = new Map()
   const slots: Slot[] = []
+  const before = { first, liveFirst, parents, slots }
   // Before validation, even an apparent timestamp may be an arbitrary JSON
   // value. Leave bad mutations to Data.push, which ignores retransmits first.
-  if (touchedMs !== undefined && !Number.isSafeInteger(touchedMs)) return { first, liveFirst, parents, slots }
+  if (touchedMs !== undefined && !Number.isSafeInteger(touchedMs)) return before
   if (first !== null) {
     for (const duration of DURATIONS) {
-      if (duration % data.series.baseMs !== 0) continue
+      if (duration < MINUTE || duration % data.series.baseMs !== 0) continue
       const groups = new Map<number, Bucket>()
       const start = groupStart(touchedMs ?? first, duration)
       const end = touchedMs === undefined ? data.displayFrontierMs! : start + duration
@@ -44,10 +59,10 @@ export function capture(data: Data, touchedMs?: number): Before {
     }
     if (touchedMs !== undefined) {
       const slot = data.read(touchedMs)
-      if (slot) slots.push(slot)
+      if (slot) captureSlot(data, before, slot)
     }
   }
-  return { first, liveFirst, parents, slots }
+  return before
 }
 
 /** Compare overlapping accepted slots before replacement. Keep only possible
@@ -66,7 +81,7 @@ export function captureSnapshot(data: Data, snapshot: Snapshot): Before | null {
     const slot = data.read(raw.startMs)
     if (!slot || equivalent(slot, raw, data.series.tickSize)) continue
     if (sameCursor) return null
-    before.slots.push(slot)
+    captureSlot(data, before, slot)
   }
   return before
 }
@@ -139,6 +154,7 @@ export class Changes {
     if (first === null || prior.first === null) return
     if (prior.first < first) {
       for (const [duration, groups] of this.#groups) {
+        if (duration < MINUTE || !groups.size) continue
         if (first - prior.first >= 2 * DAY) groups.clear()
         else for (let t = groupStart(prior.first, duration); t <= first; t += duration) {
           const record = groups.get(t)
@@ -152,7 +168,9 @@ export class Changes {
       // quote comparisons, including parent prices that used those slots.
       const end = Math.min(data.firstMs!, prior.liveFirst! + DAY)
       for (const [duration, groups] of this.#groups) {
-        for (let t = groupStart(Math.max(first, prior.liveFirst!), duration); t < end; t += duration) {
+        if (!groups.size) continue
+        const from = duration < MINUTE ? prior.liveFirst! : Math.max(first, prior.liveFirst!)
+        for (let t = groupStart(from, duration); t < end; t += duration) {
           const record = groups.get(t)
           if (record && (record.via !== 'history' || [record.parentBefore, record.parentAfter]
             .some(value => typeof value === 'object' && value.volume !== null))) groups.delete(t)
@@ -160,18 +178,20 @@ export class Changes {
       }
     }
     const changed = new Set<CandleChange>()
-    const record = (diff: Difference) => {
+    const record = (diff: Difference, display = true) => {
       for (const [duration, previous] of prior.parents) {
+        if (duration < MINUTE ? diff.durationMs >= MINUTE : !display) continue
         const start = groupStart(diff.startMs, duration)
         const parent = previous.get(start)
-        const next = data.bucket(start, duration)
-        if (!parent || !next) continue
+        if (!parent) continue
         const groups = this.#groups.get(duration)!
         const current = groups.get(start)
         if (current && changed.has(current)) {
           current.count++
           if (diff.startMs < current.startMs) Object.assign(current, diff)
         } else {
+          const next = data.bucket(start, duration)
+          if (!next) continue
           const parentBefore = aggregate(parent)
           const parentAfter = aggregate(next)
           const change = {
@@ -202,15 +222,15 @@ export class Changes {
     }
     for (const old of prior.slots) {
       const { startMs } = old
-      if (startMs < first) continue
       const next = data.read(startMs)
       if (!next || sameSlot(old, next)) continue
       const minute = groupStart(startMs, MINUTE)
-      if (minutes?.get(minute)?.history || data.bucket(minute, MINUTE)?.history) continue
+      // A published minute can mask the observation on minute charts only.
+      const display = startMs >= first && !minutes?.get(minute)?.history && !data.bucket(minute, MINUTE)?.history
       record({
         startMs, durationMs: data.series.baseMs, before: value(old), after: value(next),
         kind: 'missing' in old ? 'backfill' : 'correction',
-      })
+      }, display)
     }
   }
 }

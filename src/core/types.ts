@@ -35,7 +35,7 @@ export type Bucket = {
   startMs: number
   bar: Bar | null
   /** Sparse quote candles have prices but lack some finer observations.
-   * Incomplete quote candles lack coverage for at least one whole minute. */
+   * Incomplete quote candles lack a whole minute or have no price and a gap. */
   state: 'forming' | 'incomplete' | 'sparse' | 'complete'
   truncated: boolean
   /** Minute history contributes to OHLC. The bar's volume counts live data only. */
@@ -83,7 +83,9 @@ export type DrawMetrics = {
   max: number
 }
 export type PricePoint = { price: number, timeMs: number }
-/** Priced includes partial minutes with prices. History and live are disjoint. */
+/** Ranges and minute-or-longer candles count UTC minutes. A sub-minute
+ * candle counts source slots at series.baseMs. Priced includes partial
+ * minutes with prices. History and live are disjoint. */
 export type Coverage = {
   expected: number
   priced: number
@@ -98,7 +100,8 @@ export type Coverage = {
 export type VolumeSummary = {
   unit: 'volume' | 'quotes'
   value: number | null
-  /** Minutes contributing a known total or observed subtotal, including verified zero. */
+  /** Minutes contributing a known total or observed subtotal, including
+   * verified zero. Always zero for sub-minute candles. */
   minutes: number
   partial: boolean
 }

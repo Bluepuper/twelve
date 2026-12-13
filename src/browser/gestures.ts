@@ -218,7 +218,15 @@ export class Gestures {
     const state = this.state
     const w = this.plot.plotWidth
     const end = state.displayFrontierMs
-    if (!w || this.points.size || end === null || event.ctrlKey || event.metaKey || event.altKey) return
+    if (!w || this.points.size || event.ctrlKey || event.metaKey || event.altKey) return
+    // A draft can outlive a switch to seconds before any observations arrive.
+    if (event.key === 'Escape' && this.rangeMode) {
+      event.preventDefault()
+      this.setRangeMode(false)
+      this.announce('')
+      return
+    }
+    if (end === null) return
     const tf = state.timeframeMs
     const view = state.viewport
     const middle = this.bucketTime(w / 2)
@@ -244,10 +252,7 @@ export class Gestures {
       }
       case 'Enter':
       case ' ': this.choose(t); break
-      case 'Escape':
-        if (this.rangeMode) { this.setRangeMode(false); this.announce('') }
-        else this.mark = null
-        break
+      case 'Escape': this.mark = null; break
       case 'PageUp':
       case 'PageDown': this.mark = null; state.pan((event.key === 'PageUp' ? .7 : -.7) * w, w); break
       case 'Home':

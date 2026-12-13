@@ -4,6 +4,7 @@ import { button, clock, coverageNotes, duration, el, interval, pressed, price, s
 import { drawStrip, rank, sides } from './strip.js'
 
 const fields = ['open', 'high', 'low', 'close', 'volume'] as const
+const initialEvents = 100
 const capitalize = (s: string) => s[0].toUpperCase() + s.slice(1)
 const sameBar = (a: Bar | null, b: Bar | null) => fields.every(key => a?.[key] === b?.[key])
 type Item = { time: number, kind: string, text: string, rank?: string, extra?: string }
@@ -98,6 +99,8 @@ export class Inspector {
   private readonly observationChange: HTMLElement
   private readonly prompt: HTMLElement
   private readonly hint: HTMLElement
+  private readonly key?: HTMLElement
+  private readonly missingMinutes?: HTMLElement
   private readonly sheet: HTMLElement
   private readonly title: HTMLElement
   private readonly interval: HTMLElement
@@ -114,6 +117,7 @@ export class Inspector {
   private readonly error: HTMLElement
   private readonly strip: HTMLCanvasElement
   private readonly list: HTMLElement
+  private readonly more: HTMLButtonElement
   private readonly focus: HTMLElement
   private readonly focused: HTMLElement
   private readonly extra: HTMLElement
@@ -123,6 +127,7 @@ export class Inspector {
   private asSeen = false
   private focusMs: number | null = null
   private listItems: Item[] = []
+  private eventLimit = initialEvents
   private width = 0
   private height = 0
   private ratio = 0
@@ -144,8 +149,8 @@ export class Inspector {
     this.prompt = el(host, 'div', 'wc-prompt')
     this.hint = el(this.prompt, 'span')
     if (quotes) {
-      const key = el(this.prompt, 'div', 'wc-key')
-      el(key, 'span', '', 'Missing minutes')
+      const key = this.key = el(this.prompt, 'div', 'wc-key')
+      this.missingMinutes = el(key, 'span', '', 'Missing minutes')
       el(key, 'span', '', 'No prices')
     }
     this.sheet = el(host, 'div', 'wc-sheet')
@@ -225,6 +230,12 @@ export class Inspector {
     this.list = el(plot, 'div', 'wc-events')
     this.list.setAttribute('role', 'group')
     this.list.setAttribute('aria-label', 'Observations in time order. Choose one to focus.')
+    this.more = button(this.list, 'more-events', '')
+    this.more.addEventListener('click', () => {
+      const firstNew = this.eventLimit
+      this.eventLimit *= 2
+      this.renderEvents(firstNew)
+    }, { signal })
     this.list.addEventListener('click', event => {
       const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-event-ms]')
       if (!btn) return
@@ -266,9 +277,9 @@ export class Inspector {
     const pinned = !!seen
     const { inspection: order } = source
     const resolution = duration(base)
-    const interval = duration(detail.endMs - detail.startMs)
-    setText(this.title, clock(detail.startMs) + ' UTC')
-    setText(this.interval, interval + ' candle · ' + resolution + ' bars')
+    const span = detail.endMs - detail.startMs
+    setText(this.title, clock(detail.startMs, span < 60_000) + ' UTC')
+    setText(this.interval, duration(span) + ' candle · ' + resolution + (span === base ? ' bar' : ' bars'))
     setText(this.pin, pinned ? 'Release candle' : 'Pin')
     this.pin.title = pinned ? 'Release this pin' : 'Save these levels and observations'
     pressed(this.pin, pinned)
@@ -317,25 +328,41 @@ export class Inspector {
     if (!this.detail || this.detail.startMs !== detail.startMs || this.detail.endMs !== detail.endMs ||
       this.displayedLevels?.upper !== upper || this.displayedLevels.lower !== lower) this.resetInputs()
     this.listItems = items(detail, source, base, tick, this.quotes)
+    this.renderEvents()
+    this.strip.setAttribute('aria-label', resolution + (this.quotes ? ' received quotes. ' : ' source bars. ') + answer + '. ' +
+      this.listItems.filter(item => item.rank).map(item => item.text).join('. '))
+  }
+
+  // A sparse 4h candle can contain thousands of separate gaps. Keep hits
+  // and the current focus in time order while revealing the rest in batches.
+  private renderEvents(firstNew = Infinity): void {
     const focused = this.list.ownerDocument.activeElement as HTMLElement | null
     const previous = this.list.contains(focused) ? focused?.dataset.eventMs : null
     const fragment = this.list.ownerDocument.createDocumentFragment()
     let nextFocus: HTMLButtonElement | undefined
-    for (const item of this.listItems) {
+    let hidden = 0
+    for (const [i, item] of this.listItems.entries()) {
+      if (i >= this.eventLimit && !item.rank && item.time !== this.focusMs && String(item.time) !== previous) {
+        if (!hidden) fragment.append(this.more)
+        hidden++
+        continue
+      }
       const btn = this.list.ownerDocument.createElement('button')
       btn.type = 'button'
       btn.className = 'wc-event wc-' + item.kind
       btn.dataset.eventMs = String(item.time)
       btn.title = 'Focus on ' + clock(item.time, true) + ' UTC'
+      pressed(btn, item.time === this.focusMs)
       if (item.rank) el(btn, 'b', '', item.rank)
       el(btn, 'span', '', item.text)
-      if (btn.dataset.eventMs === previous && !nextFocus) nextFocus = btn
+      if (!nextFocus && (btn.dataset.eventMs === previous || (i >= firstNew && !item.rank))) nextFocus = btn
       fragment.append(btn)
     }
+    if (hidden) setText(this.more, 'Show more · ' + hidden.toLocaleString('en-US') + ' remaining')
     this.list.replaceChildren(fragment)
-    if (previous) (nextFocus ?? this.pin).focus({ preventScroll: true })
-    this.strip.setAttribute('aria-label', resolution + (this.quotes ? ' received quotes. ' : ' source bars. ') + answer + '. ' +
-      this.listItems.filter(item => item.rank).map(item => item.text).join('. '))
+    if (firstNew !== Infinity) nextFocus?.focus()
+    else if (focused === this.more) (hidden ? this.more : this.pin).focus({ preventScroll: true })
+    else if (previous) (nextFocus ?? this.pin).focus({ preventScroll: true })
   }
 
   private showCandle(candle: CandleSummary | null, hover: boolean): void {
@@ -355,14 +382,18 @@ export class Inspector {
     const evidence = this.quotes ? 'quotes' : 'observations'
     const order = overlap ? 'Order uses ' + (detail.seen ? 'pinned ' : 'received ') + evidence + '.'
       : historical ? 'No second-level evidence.' : ''
-    const count = c.expected ? c.priced + ' of ' + c.expected + (c.expected === 1 ? ' minute' : ' minutes') + ' with prices' : ''
+    const seconds = endMs - startMs < 60_000
+    const base = this.state.series!.baseMs
+    const unit = !seconds ? 'minute' : base === 1000 ? 'second' : duration(base) + ' bar'
+    const count = c.expected ? c.priced + ' of ' + c.expected + ' ' + unit + (c.expected === 1 ? '' : 's') + ' with prices' : ''
     setText(this.bounds, (hover ? 'Hover · ' : '') +
       interval(startMs, endMs, this.quotes ? this.state.displayFrontierMs! : undefined))
     setText(this.coverage, [candle.forming ? 'Forming' : 'Closed', count, coverageNotes(c)].filter(Boolean).join(' · '))
     const fields = bar ? ['O', 'H', 'L', 'C'].map((key, i) =>
       key + ' ' + price([bar.open, bar.high, bar.low, bar.close][i], tick)).join('  ') : 'No prices'
     const prices = overlap ? (source === 'history' ? 'Published OHLC' : 'Published and observed OHLC') : type
-    const total = overlap && this.quotes && source === 'history' ? 'No quote count in history' : volumeText(volume, c.expected)
+    const total = overlap && this.quotes && source === 'history' ? 'No quote count in history'
+      : volumeText(volume, seconds ? 0 : c.expected)
     setText(this.prices, fields + ' · ' + total)
     setText(this.sourceText, [prices, candle.stale && 'Stale history', order].filter(Boolean).join(' · '))
 
@@ -383,7 +414,15 @@ export class Inspector {
     this.showCandle(hover ?? selected, !!hover && !!selected)
     this.prompt.hidden = !!(hover || selected || detail)
     if (!detail) {
-      if (history) {
+      const seconds = this.state.timeframeMs < 60_000
+      const waiting = seconds && this.state.displayFrontierMs === null
+      if (this.key) this.key.hidden = waiting
+      if (this.missingMinutes) this.missingMinutes.hidden = seconds
+      if (waiting) {
+        setText(this.hint, this.state.minuteFrontierMs !== null
+          ? 'Minute history has no second-level evidence. Choose 1m or longer to view it.'
+          : 'Waiting for observed seconds.')
+      } else if (history) {
         setText(this.hint, 'Historical minutes have no second-level evidence.')
       } else if (this.quotes) {
         const { liveFirstMs, frontierMs, timeframeMs } = this.state
@@ -406,7 +445,10 @@ export class Inspector {
     this.pin.disabled = !detail.seen && !this.state.canPin
     const { baseMs: base, tickSize: tick } = this.state.series!
     if (!detail.seen || !this.detail?.seen) this.asSeen = false
-    if (detail.startMs !== this.detail?.startMs || detail.endMs !== this.detail?.endMs) this.focusMs = null
+    if (detail.startMs !== this.detail?.startMs || detail.endMs !== this.detail?.endMs) {
+      this.focusMs = null
+      this.eventLimit = initialEvents
+    }
     const source = this.asSeen && detail.seen ? detail.seen : detail.now
     if (this.source !== source || detail !== this.detail || this.asSeen !== (this.seen.getAttribute('aria-pressed') === 'true')) {
       this.sheet.hidden = false
@@ -425,7 +467,7 @@ export class Inspector {
     this.focus.hidden = this.focusMs === null
     setText(this.focused, this.focusMs !== null ? 'Focused on ' + clock(this.focusMs, true, base % 1000 !== 0) + ' UTC' : '')
     setText(this.extra, this.listItems.find(item => item.time === this.focusMs && item.extra)?.extra ?? '')
-    for (const btn of this.list.querySelectorAll<HTMLButtonElement>('button')) pressed(btn, Number(btn.dataset.eventMs) === this.focusMs)
+    for (const btn of this.list.querySelectorAll<HTMLButtonElement>('[data-event-ms]')) pressed(btn, Number(btn.dataset.eventMs) === this.focusMs)
     drawStrip(this.strip, dpr, detail, source, base, tick, this.focusMs)
   }
 
