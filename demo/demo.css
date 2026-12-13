@@ -139,7 +139,6 @@ h1 strong { font-weight: 650; }
   #chart-preview .wc-segment { min-height: 46px; }
 }
 
-.wc-quotes .wc-primary { position: relative; }
 .history-loader {
   position: absolute;
   left: 0;

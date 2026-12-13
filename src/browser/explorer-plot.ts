@@ -1,6 +1,6 @@
 import { groupStart, priceRange, priceStep, priceY, timeX, yPrice } from '../core/index.js'
 import type { ChartState, EntryTimingCell, Range, Viewport } from '../core/index.js'
-import { badge, bold, candle, clamp, gapBand, line, palette, surface, type Surface } from './canvas.js'
+import { badge, bold, candle, clamp, gapBand, line, palette, surface, type Point, type Surface } from './canvas.js'
 import { price } from './format.js'
 import { timeSteps } from './plot.js'
 import { ChartTime } from './time.js'
@@ -10,7 +10,7 @@ const minute = 60_000
 const tones = { upper: palette.upper, lower: '#6742a8', unknown: '#8a5405', ineligible: '#5e6574', neither: '#34568a' }
 type Side = 'upper' | 'lower'
 type Level = { side: Side, y: number, labelY: number }
-export type Point = { x: number, y: number }
+export type { Point }
 
 /** Keep just the background pixels. Moving a crosshair or dragging a line
  * over a full day does not require another walk through the minute buckets. */

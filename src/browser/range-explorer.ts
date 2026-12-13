@@ -1,8 +1,8 @@
 import { groupStart, rangeView, revealMinutes, xTime, yPrice } from '../core/index.js'
 import type { ChartState, EntryTimingSummary, Range, RangeSummary, Series, Viewport } from '../core/index.js'
-import { clamp } from './canvas.js'
+import { canvasPoint, clamp, type Point } from './canvas.js'
 import { EntryTimingPanel } from './entry-timing.js'
-import { ExplorerPlot, type Point } from './explorer-plot.js'
+import { ExplorerPlot } from './explorer-plot.js'
 import { button, el, price, setHidden, setText } from './format.js'
 import { ChartTime } from './time.js'
 
@@ -140,18 +140,13 @@ export class RangeExplorer {
     this.invalidate()
   }
 
-  private point(event: MouseEvent): Point {
-    const rect = this.canvas.getBoundingClientRect()
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
-  }
-
   private inside(p: Point): boolean {
     return p.x >= 0 && p.x < this.plot.width && p.y >= 0 && p.y < this.plot.height
   }
 
   private down = (event: PointerEvent) => {
     if (event.button !== 0 || this.points.size >= 2 || !this.plot.width) return
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     const hit = this.plot.hit(p, event.pointerType !== 'mouse')
     if (!this.inside(p) && !hit) return
     if (this.drag && this.moved) return
@@ -173,7 +168,7 @@ export class RangeExplorer {
   private move = (event: PointerEvent) => {
     const w = this.plot.width
     if (!w) return
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     const last = this.points.get(event.pointerId)
     if (!last) {
       if (event.pointerType === 'touch' || this.points.size) return
@@ -199,7 +194,7 @@ export class RangeExplorer {
 
   private up = (event: PointerEvent) => {
     if (!this.points.has(event.pointerId)) return
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     if (!this.moved && this.inside(p)) {
       const view = this.view
       this.choose(this.timeAt(p.x))
@@ -227,7 +222,7 @@ export class RangeExplorer {
   }
 
   private wheel = (event: WheelEvent) => {
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     if (!this.inside(p) || this.points.size) return
     event.preventDefault()
     const w = this.plot.width

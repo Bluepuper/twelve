@@ -241,7 +241,10 @@ export async function mount(kind) {
   await read()
   return {
     initial, ink, read,
-    async inspect(startMs) { const result = chart.inspect(startMs, 101, 99); await read(); return result },
+    async inspect(startMs) {
+      chart.inspect(startMs, 101, 99)
+      await read()
+    },
     async disconnect() { input.disconnected(); return read() },
     reviseOffline() { stream.revise() },
     async recover(keepLast) {
@@ -282,13 +285,13 @@ export async function mount(kind) {
     },
     async correctTrough(close) {
       push({ startMs: start - MINUTE - SECOND, open: 90, high: 98, low: 90, close, volume: 1 })
-      return read()
+      await read()
     },
     async duplicate() { input.push(last); return read() },
     async expire() {
       frontier += 86_400_000
       push({ startMs: frontier - SECOND, open: 100, high: 100.2, low: 99.8, close: 100, volume: 1 })
-      return read()
+      await read()
     },
     async collapse(hidden) {
       host.classList.toggle('collapsed', hidden)

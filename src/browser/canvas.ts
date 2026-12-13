@@ -7,6 +7,13 @@ export const palette = {
   up: '#049477', down: '#ed4e5c', partial: '#a35b00', upper: '#08796e', lower: '#7047be',
 }
 
+export type Point = { x: number, y: number }
+
+export function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): Point {
+  const rect = canvas.getBoundingClientRect()
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+}
+
 /** Size in logical pixels. The actual ratio also handles fractional device scales. */
 export function surface(canvas: HTMLCanvasElement, dpr: number,
   { width, height }: { width: number, height: number } = canvas.getBoundingClientRect()) {

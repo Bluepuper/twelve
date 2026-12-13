@@ -3,9 +3,8 @@ import type { ChartState } from '../core/index.js'
 import type { LineHit } from './breakout-line.js'
 import type { Magnifier } from './magnifier.js'
 import type { Plot, PointerMark } from './plot.js'
-import { clamp } from './canvas.js'
+import { canvasPoint, clamp, type Point } from './canvas.js'
 
-type Point = { x: number, y: number }
 const minute = 60_000
 
 /** Keep transient input local to this canvas. All domain changes go through the portable viewport. */
@@ -102,11 +101,6 @@ export class Gestures {
     }
   }
 
-  private point(event: MouseEvent): Point {
-    const rect = this.canvas.getBoundingClientRect()
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
-  }
-
   private inside({ x, y }: Point): boolean {
     return this.state.displayFrontierMs !== null &&
       x >= 0 && x < this.plot.plotWidth && y >= 0 && y < this.plot.plotHeight
@@ -129,7 +123,7 @@ export class Gestures {
   }
 
   private down = (event: PointerEvent) => {
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     if (!this.inside(p) || event.button !== 0 || this.points.size >= 2) return
     this.points.set(event.pointerId, p)
     try { this.canvas.setPointerCapture(event.pointerId) } catch { /* Pointer may already be inactive. */ }
@@ -169,7 +163,7 @@ export class Gestures {
   }
 
   private move = (event: PointerEvent) => {
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     const last = this.points.get(event.pointerId)
     if (!last) {
       if (this.points.size || event.pointerType === 'touch') return
@@ -218,7 +212,7 @@ export class Gestures {
   }
 
   private up = (event: PointerEvent) => {
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     const tap = (this.mode === 'pending' || (this.rangeMode && this.mode === 'hold')) &&
       this.points.has(event.pointerId) && this.inside(p)
     if (this.mode === 'level' && this.points.has(event.pointerId)) this.dragLevel(p)
@@ -247,7 +241,7 @@ export class Gestures {
   }
 
   private wheel = (event: WheelEvent) => {
-    const p = this.point(event)
+    const p = canvasPoint(this.canvas, event)
     if (!this.inside(p) || this.points.size) return
     event.preventDefault()
     const w = this.plot.plotWidth
