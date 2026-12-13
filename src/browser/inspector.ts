@@ -162,7 +162,7 @@ export class Inspector {
     this.sourceText = el(this.info, 'span', 'wc-candle-source')
     this.magnify = button(this.info, 'magnify', 'Magnify', 'Magnify')
     this.magnify.hidden = true
-    this.magnify.title = 'Inspect one-minute candles. Hold a closed 15m candle or press M on the chart.'
+    this.magnify.title = 'Inspect one-minute candles. Hold a closed 5m or 15m candle or press M on the chart.'
     const latest = el(host, 'div', 'wc-latest')
     this.displayChange = el(latest, 'div', 'wc-latest-display')
     this.observationChange = el(latest, 'div', 'wc-latest-observation')
@@ -529,8 +529,8 @@ export class Inspector {
         setText(this.hint, this.state.minuteFrontierMs !== null
           ? 'Minute history has no second-level evidence. Choose 1m or longer to view it.'
           : 'Waiting for observed seconds.')
-      } else if (this.state.timeframeMs === 900_000 && this.state.series && 60_000 % this.state.series.baseMs === 0) {
-        setText(this.hint, 'Hold a closed 15m candle or press M to magnify it. Select one to inspect it.')
+      } else if (this.state.canMagnify) {
+        setText(this.hint, 'Hold a closed ' + duration(this.state.timeframeMs) + ' candle or press M to magnify it. Select one to inspect it.')
       } else if (this.recording) {
         setText(this.hint, this.state.receiptTime ? 'Select a candle to inspect quote arrivals.'
           : 'Select a candle to inspect its prices and coverage.')

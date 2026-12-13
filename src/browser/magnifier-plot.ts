@@ -61,7 +61,7 @@ export function drawMagnifier(canvas: HTMLCanvasElement, dpr: number, utc: Chart
   ctx.strokeRect(active * pitch + .5, .5, pitch - 1, height - 21)
   ctx.font = font
   ctx.fillStyle = palette.axis
-  const labels = seconds ? [0, 20, 40, 59] : [0, 5, 10, 14]
+  const labels = seconds ? [0, 20, 40, 59] : cells.length === 5 ? [0, 2, 4] : [0, 5, 10, 14]
   for (const i of labels) {
     const label = utc.clock(cells[i].startMs, !!seconds)
     const last = i === cells.length - 1

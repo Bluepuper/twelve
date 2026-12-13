@@ -3,7 +3,10 @@ import { endpoint, MINUTE, readCandle, summarizeMinutes } from './measure.js'
 import type { BreakoutSummary, Bucket, MagnifiedCandle, MagnifiedMinute, MagnifiedSecond } from './types.js'
 
 const SECOND = 1_000
-const PARENT = 15 * MINUTE
+
+export function supportsMagnifier(duration: number, baseMs: number): boolean {
+  return (duration === 5 * MINUTE || duration === 15 * MINUTE) && MINUTE % baseMs === 0
+}
 
 /** A published minute cannot advance the live frontier or restore expired
  * observations. Classify its edges on the provider clock alone. */
@@ -60,13 +63,14 @@ function countLevel(level: NonNullable<MagnifiedCandle['level']>, minute: Magnif
   else if (up ? bar.close > level.price : bar.close < level.price) level.closedBeyond++
 }
 
-/** A read-only 15m view of the same reconciled minutes as range measurement.
+/** A read-only view of the same reconciled minutes as range measurement.
  * Neither the displayed timeframe nor pending quotes select the evidence. */
-export function magnify(data: Data, startMs: number, earliest: number, breakout: BreakoutSummary | null): MagnifiedCandle | null {
-  if (MINUTE % data.series.baseMs || !Number.isSafeInteger(startMs) || startMs % PARENT) return null
-  const parent = data.bucket(startMs, PARENT)
+export function magnify(data: Data, startMs: number, duration: number, earliest: number,
+  breakout: BreakoutSummary | null): MagnifiedCandle | null {
+  if (!supportsMagnifier(duration, data.series.baseMs) || !Number.isSafeInteger(startMs) || startMs % duration) return null
+  const parent = data.bucket(startMs, duration)
   if (!parent || parent.state === 'forming') return null
-  const endMs = startMs + PARENT
+  const endMs = startMs + duration
   const minutes: MagnifiedMinute[] = []
   const level = breakout && {
     price: breakout.level, direction: breakout.direction, reached: 0, closedBeyond: 0, unknownReach: 0, unknownClose: 0,
@@ -88,13 +92,13 @@ export function magnify(data: Data, startMs: number, earliest: number, breakout:
   })
   // A live child can still be forming when other published minutes extend
   // the displayed frontier past the parent. Match ordinary inspection here.
-  if (minutes.length !== PARENT / MINUTE) return null
+  if (minutes.length !== duration / MINUTE) return null
   function adjacent(t: number): number | null {
-    const candle = readCandle(data, t, PARENT, false, earliest, null)
+    const candle = readCandle(data, t, duration, false, earliest, null)
     return candle && !candle.forming ? t : null
   }
   return {
     startMs, endMs, bar: parent.bar && { ...parent.bar }, minutes, level,
-    previousMs: adjacent(startMs - PARENT), nextMs: adjacent(endMs),
+    previousMs: adjacent(startMs - duration), nextMs: adjacent(endMs),
   }
 }

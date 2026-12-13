@@ -99,7 +99,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
   const main = el(primary, 'canvas', 'wc-main')
   main.tabIndex = 0
   main.setAttribute('role', 'application')
-  main.setAttribute('aria-label', 'Candlestick chart. Use arrows to explore, Enter to inspect, M to magnify a closed 15m candle, plus or minus to zoom, Page Up or Down to pan and End to go live.')
+  main.setAttribute('aria-label', 'Candlestick chart. Use arrows to explore, Enter to inspect, M to magnify a closed 5m or 15m candle, plus or minus to zoom, Page Up or Down to pan and End to go live.')
   const picker = timeZonePicker(primary, options, signal, request)
   const utc = new ChartTime()
   const keyboardReading = el(primary, 'div', 'wc-sr')

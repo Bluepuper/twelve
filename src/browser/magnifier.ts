@@ -5,9 +5,10 @@ import { drawMagnifier } from './magnifier-plot.js'
 import { ChartTime } from './time.js'
 
 const minute = 60_000
-const interval = 15 * minute
 const utc = new ChartTime()
 const gap = { missing: 'Missing minute', empty: 'Verified empty', expired: 'Expired minute' }
+type Interval = Pick<MagnifiedCandle, 'startMs' | 'endMs'>
+const durationMs = (interval: Interval) => interval.endMs - interval.startMs
 
 function prices(bar: Bar | null, tick: number, partialStart = false): string[] {
   if (!bar) return ['No prices']
@@ -41,11 +42,11 @@ function coverage(cell: MagnifiedMinute, slot: MagnifiedSecond | null, quotes: b
   return details.filter(Boolean).join(' · ')
 }
 
-function breakoutLine({ level }: MagnifiedCandle, tick: number): string {
+function breakoutLine({ level, minutes }: MagnifiedCandle, tick: number): string {
   if (!level) return ''
   const { direction, reached, closedBeyond, unknownReach, unknownClose } = level
   const beyond = direction === 'up' ? 'above' : 'below'
-  return ['Full 15m', price(level.price, tick), reached + ' reached', closedBeyond + ' closed ' + beyond,
+  return ['Full ' + minutes.length + 'm', price(level.price, tick), reached + ' reached', closedBeyond + ' closed ' + beyond,
     unknownReach && unknownReach + (unknownReach === 1 ? ' unknown reach' : ' unknown reaches'),
     unknownClose && unknownClose + (unknownClose === 1 ? ' unknown close' : ' unknown closes')]
     .filter(Boolean).join(' · ')
@@ -69,8 +70,8 @@ export class Magnifier {
   private index = 0
   private second: number | null = null
   private pointer: { id: number, origin: MagnifiedCandle } | null = null
-  private pinnedTarget: number | null = null
-  private target: number | null = null
+  private pinnedTarget: Interval | null = null
+  private target: Interval | null = null
   private restore: HTMLElement
   private focusOnOpen = false
   private dockRight = false
@@ -81,7 +82,7 @@ export class Magnifier {
     this.restore = main
     trigger.setAttribute('aria-haspopup', 'dialog')
     trigger.addEventListener('click', () => {
-      if (this.target !== null) this.open(this.target, trigger)
+      if (this.target && durationMs(this.target) === this.state.timeframeMs) this.open(this.target.startMs, trigger)
     }, { signal })
     const panel = this.panel = el(root, 'section', 'wc-magnifier')
     panel.hidden = true
@@ -91,8 +92,8 @@ export class Magnifier {
     const title = el(head, 'div')
     this.bounds = el(title, 'strong', 'wc-magnifier-bounds')
     this.summary = el(title, 'div', 'wc-magnifier-summary')
-    this.previous = button(head, 'previous-candle', '', 'Previous 15m candle')
-    this.next = button(head, 'next-candle', '', 'Next 15m candle')
+    this.previous = button(head, 'previous-candle', '')
+    this.next = button(head, 'next-candle', '')
     this.previous.addEventListener('click', () => this.adjacent(-1), { signal })
     this.next.addEventListener('click', () => this.adjacent(1), { signal })
     button(head, 'close-magnifier', '×', 'Close magnifier').addEventListener('click', () => this.close(), { signal })
@@ -128,20 +129,24 @@ export class Magnifier {
     }, { signal })
   }
 
-  get enabled(): boolean {
-    return this.state.timeframeMs === interval && !!this.state.series && minute % this.state.series.baseMs === 0
-  }
-
   /** A click while pinned cannot replace the selection. Offer this UTC
    * interval explicitly alongside the pinned inspector instead. */
   offerPinned(start: number): boolean {
-    this.pinnedTarget = this.enabled && this.closed(start) && this.state.magnifyAt(start) ? start : null
+    const interval = this.state.timeframeMs
+    this.pinnedTarget = this.state.canMagnify && this.closed(start, interval) && this.state.magnifyAt(start, interval)
+      ? { startMs: start, endMs: start + interval } : null
     this.request()
     return this.pinnedTarget !== null
   }
 
   open(start: number, origin: HTMLElement = this.main): boolean {
-    if (!this.enabled || !this.closed(start) || !this.seek(start, 0)) return false
+    const interval = this.state.timeframeMs
+    if (!this.state.canMagnify || !this.closed(start, interval) || !this.seek(start, 0, interval)) return false
+    this.release()
+    const label = interval / minute + 'm candle'
+    this.previous.setAttribute('aria-label', 'Previous ' + label)
+    this.next.setAttribute('aria-label', 'Next ' + label)
+    this.canvas.setAttribute('aria-description', 'Arrow keys step through prices. Page Up and Page Down change the ' + label + '.')
     this.restore = origin
     const { leftMs, spanMs } = this.state.viewport
     this.dockRight = start + interval / 2 < leftMs + spanMs / 2
@@ -166,16 +171,16 @@ export class Magnifier {
     this.close(false)
   }
 
-  private closed(start: number): boolean {
+  private closed(start: number, interval: number): boolean {
     // A preview can be forming inside a gap in otherwise closed history.
-    // Always inspect the 15m projection, even after a timeframe switch.
     const bucket = this.state.bucket(start, interval)
     return !!bucket && bucket.state !== 'forming'
   }
 
-  private seek(start: number, index: number): boolean {
-    const parent = start === this.parent?.startMs ? this.parent
-      : this.closed(start) && this.state.magnifyAt(start)
+  private seek(start: number, index: number, interval: number): boolean {
+    // A pending quote in a gap cannot block browsing already accepted detail.
+    const parent = start === this.parent?.startMs && start + interval === this.parent.endMs
+      ? this.parent : this.closed(start, interval) && this.state.magnifyAt(start, interval)
     if (!parent) return false
     this.parent = parent
     this.index = index
@@ -185,33 +190,37 @@ export class Magnifier {
   }
 
   /** A long press retains capture on the main chart. Map the finger there
-   * to its actual UTC minute without using the precision of a 15m price. */
+   * to its actual UTC minute within the original candle duration. */
   scrub(time: number): void {
     if (!this.parent) return
+    const interval = durationMs(this.parent)
     const start = Math.floor(time / interval) * interval
-    this.seek(start, Math.floor((time - start) / minute))
+    this.seek(start, Math.floor((time - start) / minute), interval)
   }
 
   private adjacent(delta: number): void {
     if (!this.parent) return
     const start = delta < 0 ? this.parent.previousMs : this.parent.nextMs
-    if (start !== null && this.seek(start, this.index)) this.canvas.focus({ preventScroll: true })
+    const interval = durationMs(this.parent)
+    if (start !== null && this.seek(start, this.index, interval)) this.canvas.focus({ preventScroll: true })
   }
 
   private step(index: number, origin = this.parent): void {
     if (!origin) return
+    const count = origin.minutes.length
+    const interval = durationMs(origin)
     if (this.second !== null) {
       this.second = clamp(index, 0, 59)
       this.request()
     } else if (index < 0 && origin.previousMs !== null) {
-      this.seek(origin.previousMs, Math.max(0, 15 + index))
-    } else if (index >= 15 && origin.nextMs !== null) {
-      this.seek(origin.nextMs, Math.min(14, index - 15))
-    } else this.seek(origin.startMs, clamp(index, 0, 14))
+      this.seek(origin.previousMs, Math.max(0, count + index), interval)
+    } else if (index >= count && origin.nextMs !== null) {
+      this.seek(origin.nextMs, Math.min(count - 1, index - count), interval)
+    } else this.seek(origin.startMs, clamp(index, 0, count - 1), interval)
   }
 
   private key = (event: KeyboardEvent) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (!this.parent || event.altKey || event.ctrlKey || event.metaKey) return
     const index = this.second ?? this.index
     switch (event.key) {
       case 'ArrowLeft':
@@ -219,7 +228,7 @@ export class Magnifier {
       case 'ArrowRight':
       case 'ArrowUp': this.step(index + 1); break
       case 'Home': this.step(0); break
-      case 'End': this.step(this.second === null ? 14 : 59); break
+      case 'End': this.step(this.second === null ? this.parent.minutes.length - 1 : 59); break
       case 'PageUp': this.adjacent(-1); break
       case 'PageDown': this.adjacent(1); break
       default: return
@@ -236,10 +245,11 @@ export class Magnifier {
   }
 
   private move = (event: PointerEvent) => {
+    if (!this.parent) return
     if (this.pointer ? event.pointerId !== this.pointer.id : event.pointerType !== 'mouse') return
     const { left, width } = this.canvas.getBoundingClientRect()
     if (!width) return
-    const count = this.second === null ? 15 : 60
+    const count = this.second === null ? this.parent.minutes.length : 60
     const index = Math.floor((event.clientX - left) * count / width)
     this.step(this.pointer ? index : clamp(index, 0, count - 1), this.pointer?.origin)
   }
@@ -275,21 +285,24 @@ export class Magnifier {
   }
 
   render(dpr: number): void {
-    const candle = this.state.candle
-    if (this.pinnedTarget !== null && (!this.enabled || !this.state.detail?.seen || !this.closed(this.pinnedTarget))) {
+    const { candle, timeframeMs, canMagnify } = this.state
+    if (this.pinnedTarget && (durationMs(this.pinnedTarget) !== timeframeMs || !this.state.detail?.seen ||
+      !this.closed(this.pinnedTarget.startMs, timeframeMs))) {
       this.pinnedTarget = null
     }
-    const selected = candle && !candle.forming && candle.endMs - candle.startMs === interval ? candle.startMs : null
-    this.target = this.enabled ? this.pinnedTarget ?? selected : null
-    if (this.target !== null && !this.closed(this.target)) this.target = null
+    const selected = candle && !candle.forming && durationMs(candle) === timeframeMs ? candle : null
+    this.target = canMagnify ? this.pinnedTarget ?? selected : null
+    if (this.target && !this.closed(this.target.startMs, timeframeMs)) this.target = null
     this.trigger.hidden = this.target === null
-    if (this.target !== null) setText(this.trigger, 'Magnify · ' + utc.clock(this.target) + ' UTC')
+    if (this.target) setText(this.trigger, 'Magnify · ' + utc.clock(this.target.startMs) + ' UTC')
     if (!this.parent) return
     const focused = this.panel.ownerDocument.activeElement
-    const parent = this.state.magnifyAt(this.parent.startMs)
+    // Refresh the original UTC interval even if the main chart switched timeframe.
+    const interval = durationMs(this.parent)
+    const parent = this.state.magnifyAt(this.parent.startMs, interval)
     if (!parent) return this.close(this.panel.contains(focused))
-    if (parent.previousMs !== null && !this.closed(parent.previousMs)) parent.previousMs = null
-    if (parent.nextMs !== null && !this.closed(parent.nextMs)) parent.nextMs = null
+    if (parent.previousMs !== null && !this.closed(parent.previousMs, interval)) parent.previousMs = null
+    if (parent.nextMs !== null && !this.closed(parent.nextMs, interval)) parent.nextMs = null
     this.parent = parent
     this.panel.hidden = false
     const { startMs, endMs, minutes } = parent
@@ -301,7 +314,7 @@ export class Magnifier {
     const time = utc.clock(slot?.startMs ?? cell.startMs, !!slot) + ' UTC'
     const values = prices(slot ? 'open' in slot ? slot : null : cell.bar, tick, !slot && cell.partialStart)
     const status = coverage(cell, slot, this.quotes, tick)
-    const resolution = slot ? '60 × 1s' : '15 × 1m'
+    const resolution = slot ? '60 × 1s' : minutes.length + ' × 1m'
     setText(this.bounds, utc.clock(startMs) + '–' + utc.clock(endMs) + ' UTC')
     setText(this.summary, utc.date(startMs) + ' · ' + resolution)
     this.previous.disabled = parent.previousMs === null
@@ -314,11 +327,10 @@ export class Magnifier {
     pressed(this.seconds, !!slot)
     setText(this.seconds, slot ? 'Back to minutes' : 'Recorded seconds')
     const active = this.second ?? this.index
-    this.canvas.setAttribute('aria-label', slot ? 'Recorded second' : 'Minute in 15m candle')
+    this.canvas.setAttribute('aria-label', slot ? 'Recorded second' : 'Minute in ' + minutes.length + 'm candle')
     this.canvas.setAttribute('aria-valuemax', String(slots?.length ?? minutes.length))
     this.canvas.setAttribute('aria-valuenow', String(active + 1))
     this.canvas.setAttribute('aria-valuetext', [utc.date(startMs), time, ...values, status].join(', '))
-    this.canvas.setAttribute('aria-description', 'Arrow keys step through prices. Page Up and Page Down change the 15m candle.')
     this.position()
     drawMagnifier(this.canvas, dpr, utc, tick, parent, slots, active)
     if (this.focusOnOpen || (focused && this.panel.contains(focused) && focused.matches('button:disabled, button[hidden]'))) {

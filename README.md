@@ -76,9 +76,9 @@ Drag to pan or pinch to zoom on touch screens. With the canvas focused, use `+` 
 
 ### Magnify a candle
 
-Choose **15m** and hold a closed candle, or select it and choose **Magnify** in the inspector. With the plot focused, move to a candle with the arrow keys and press **M**. The floating chart shows all 15 minutes in UTC. **H** and **L** mark every minute that shares the observed high or low. Gaps keep their place.
+Choose **5m** or **15m** and hold a closed candle, or select it and choose **Magnify** in the inspector. With the plot focused, move to a candle with the arrow keys and press **M**. The floating chart shows one bar for each of the candle’s 5 or 15 minutes in UTC. **H** and **L** mark every minute that shares the observed high or low. Gaps keep their place.
 
-Move the pointer, drag a finger or press Left and Right to read each minute’s open, high, low and close. Step past either end to continue into the adjacent closed candle. Use the previous and next buttons to jump by 15 minutes. Close the magnifier with **Escape** or the close button. Your chart position, measured range and candle pin stay in place.
+Move the pointer, drag a finger or press Left and Right to read each minute’s open, high, low and close. Step past either end to continue into the adjacent closed candle. The previous and next buttons jump by one candle. If you switch the main chart’s timeframe, the magnifier keeps its original interval. Close it with **Escape** or the close button. Your chart position, measured range and candle pin stay in place.
 
 When **Breakouts** is on, the magnifier counts minutes that reached the level and minutes that closed beyond it across the whole candle. A minute can reach the level without being a new breakout attempt. **Recorded seconds** is available only for minutes with retained one-second observations. Missing seconds stay blank. Published minute prices alone cannot tell you when the high or low occurred within that minute.
 

@@ -154,9 +154,9 @@ export class Gestures {
       this.mark = p
       this.repaint()
     }
-    if (touch || (!this.rangeMode && this.magnifier.enabled)) {
+    if (touch || (!this.rangeMode && this.state.canMagnify)) {
       this.longPress = this.win.setTimeout(() => {
-        if (!this.rangeMode && this.magnifier.enabled && this.magnifier.open(this.bucketTime(this.start.x))) {
+        if (!this.rangeMode && this.state.canMagnify && this.magnifier.open(this.bucketTime(this.start.x))) {
           this.mode = 'magnify'
           this.clearMark()
         } else if (touch) {
@@ -302,8 +302,8 @@ export class Gestures {
       case ' ': this.choose(t); break
       case 'm':
       case 'M':
-        if (this.rangeMode || !this.magnifier.enabled) return
-        if (!this.magnifier.open(t)) this.announce('Choose a closed 15m candle to magnify.')
+        if (this.rangeMode || !state.canMagnify) return
+        if (!this.magnifier.open(t)) this.announce('Choose a closed ' + tf / minute + 'm candle to magnify.')
         break
       case 'Escape': this.magnifier.close(); this.mark = null; break
       case 'PageUp':

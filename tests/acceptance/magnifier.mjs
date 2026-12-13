@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { FOCUS, MINUTE, SECOND } from '../fixtures/minutes.mjs'
-import { action, assertLayout, read, screenshot, stable } from './interactions.mjs'
+import { action, assertLayout, button, read, screenshot, stable } from './interactions.mjs'
 
 const rangeStart = FOCUS - 42 * MINUTE
 const rangeEnd = FOCUS + MINUTE
@@ -28,9 +28,14 @@ export async function magnifierFeatures(page, name, touch) {
   const prices = dialog.locator('.wc-magnifier-prices')
   const coverage = dialog.locator('.wc-magnifier-coverage')
   const seconds = action(page, 'magnifier-seconds')
-  const preserved = page.locator('.wc-chart[data-pinned=true][data-minute="09:59"]' +
+  const preserved = ms => page.locator('.wc-chart[data-pinned=true][data-minute="09:59"]' +
     '[data-range-start-ms="' + rangeStart + '"][data-range-end-ms="' + rangeEnd + '"]' +
-    '[data-timeframe-ms="' + timeframe + '"]')
+    '[data-timeframe-ms="' + ms + '"]')
+  const setFrame = async minutes => {
+    await activate(button(page, minutes + 'm'))
+    await preserved(minutes * MINUTE).waitFor()
+    return read(api)
+  }
   const before = await read(api)
   const plotRect = () => plot.evaluate(el => {
     const { left, top, width, height } = el.getBoundingClientRect()
@@ -38,7 +43,7 @@ export async function magnifierFeatures(page, name, touch) {
   })
   const beforeRect = await plotRect()
   const sameChart = async () => {
-    await preserved.waitFor()
+    await preserved(timeframe).waitFor()
     stable(before, await read(api))
     assert.deepEqual(await plotRect(), beforeRect)
   }
@@ -49,9 +54,9 @@ export async function magnifierFeatures(page, name, touch) {
     y: metrics.plotHeight * .16,
   })
   const slot = index => point(slider, (index + .5) / 15, .5)
-  const select = async start => {
+  const select = async (start, metrics = before) => {
     await plot.scrollIntoViewIfNeeded()
-    const position = plotPosition(before, start + timeframe / 2)
+    const position = plotPosition(metrics, start + metrics.timeframeMs / 2)
     if (touch) await plot.tap({ position })
     else await plot.click({ position })
   }
@@ -135,9 +140,10 @@ export async function magnifierFeatures(page, name, touch) {
     await dialog.waitFor({ state: 'hidden' })
     await sameChart()
     await plot.scrollIntoViewIfNeeded()
-    const box = await plot.boundingBox()
-    const onPlot = ms => {
-      const { x, y } = plotPosition(before, ms)
+    const onPlot = async (ms, metrics = before) => {
+      const { x, y } = plotPosition(metrics, ms)
+      const box = await plot.boundingBox()
+      assert.ok(box, 'Gesture surface must be visible')
       return { x: box.x + x, y: box.y + y }
     }
     const down = async ({ x, y }) => {
@@ -149,11 +155,11 @@ export async function magnifierFeatures(page, name, touch) {
     }
     const move = ({ x, y }) => touch ? contact('touchMove', { x, y }) : page.mouse.move(x, y)
     const up = () => touch ? contact('touchEnd') : page.mouse.up()
-    await down(onPlot(target + 7.5 * MINUTE))
+    await down(await onPlot(target + 7.5 * MINUTE))
     await dialog.waitFor()
-    await move(onPlot(rangeStart + 13.5 * MINUTE))
+    await move(await onPlot(rangeStart + 13.5 * MINUTE))
     await at('10:13')
-    await move(onPlot(target + 5.5 * MINUTE))
+    await move(await onPlot(target + 5.5 * MINUTE))
     await at('10:20')
     await up()
     await sameChart()
@@ -165,13 +171,21 @@ export async function magnifierFeatures(page, name, touch) {
     assert.deepEqual(await numbers(), [])
     assert.equal(await slider.getAttribute('aria-valuemax'), '15')
     await sameChart()
-    await activate(close)
-    await dialog.waitFor({ state: 'hidden' })
-    await sameChart()
 
     const preview = await api.evaluate((driver, ms) => driver.previewAt(ms), target + 5 * MINUTE + 15 * SECOND)
     assert.equal(preview.accepted, true)
     stable(before, preview.metrics)
+    await at('10:20')
+    assert.match(await coverage.innerText(), /missing minute/i)
+    await slider.press('ArrowRight')
+    await at('10:21')
+    await slider.press('ArrowLeft')
+    await at('10:20')
+    assert.deepEqual(await numbers(), [])
+    await activate(close)
+    await dialog.waitFor({ state: 'hidden' })
+    await sameChart()
+
     await select(rangeStart)
     await plot.press('m')
     await at('10:00')
@@ -204,12 +218,90 @@ export async function magnifierFeatures(page, name, touch) {
     assert.ok(panned.leftMs < before.leftMs && !panned.following)
     assert.equal(panned.spanMs, before.spanMs)
     await dialog.waitFor({ state: 'hidden' })
-    await preserved.waitFor()
+    await preserved(timeframe).waitFor()
+
+    const five = await setFrame(5)
+    const bounds = dialog.locator('.wc-magnifier-bounds')
+    const fiveMinuteBounds = async range => {
+      await bounds.filter({ hasText: range + ' UTC' }).waitFor()
+      assert.equal(await slider.getAttribute('aria-valuemax'), '5')
+    }
+
+    await plot.scrollIntoViewIfNeeded()
+    await down(await onPlot(target + 2.5 * MINUTE, five))
+    await dialog.waitFor()
+    await fiveMinuteBounds('10:15–10:20')
+    assert.equal(await slider.getAttribute('aria-label'), 'Minute in 5m candle')
+    assert.match(await dialog.locator('.wc-magnifier-summary').innerText(), /5 × 1m/)
+    assert.match(await dialog.locator('.wc-magnifier-breakout').innerText(), /Full 5m.*100\.60.*3 reached.*2 closed above/i)
+    assert.deepEqual(await numbers(), [100.96, 100.97, 100.59, 100.66])
+    await move(await onPlot(rangeStart + 13.5 * MINUTE, five))
+    await at('10:13')
+    await fiveMinuteBounds('10:10–10:15')
+    await up()
+    await assertLayout(page)
+    await activate(close)
+
+    await select(target, five)
+    await activate(open)
+    await fiveMinuteBounds('10:15–10:20')
+    await screenshot(page, name + 'Magnifier5m')
+    await slider.scrollIntoViewIfNeeded()
+    const inside = await point(slider, .5, .5)
+    if (touch) {
+      await contact('touchStart', inside)
+      await contact('touchEnd')
+    } else {
+      await page.mouse.move(inside.x, inside.y)
+    }
+    await at('10:17')
+    assert.equal(await slider.getAttribute('aria-valuenow'), '3')
+    await slider.press('End')
+    await at('10:19')
+    assert.equal(await slider.getAttribute('aria-valuenow'), '5')
+    await activate(dialog.getByRole('button', { name: 'Previous 5m candle' }))
+    await at('10:14')
+    await fiveMinuteBounds('10:10–10:15')
+    await activate(dialog.getByRole('button', { name: 'Next 5m candle' }))
+    await at('10:19')
+    await activate(close)
+
+    await select(target + 5 * MINUTE, five)
+    await page.locator('.wc-quality').filter({ hasText: 'Forming' }).waitFor()
+    await plot.press('m')
+    await page.locator('.wc-pin-notice').filter({ hasText: 'Choose a closed 5m candle' }).waitFor()
+    await dialog.waitFor({ state: 'hidden' })
+    await open.waitFor({ state: 'hidden' })
+
+    await select(rangeStart, five)
+    await plot.press('m')
+    await at('10:00')
+    await fiveMinuteBounds('10:00–10:05')
+    await activate(seconds)
+    await at('10:00:00')
+    assert.equal(await slider.getAttribute('aria-valuemax'), '60')
+    await activate(seconds)
+    await at('10:00')
+    await preserved(5 * MINUTE).waitFor()
+    stable(five, await read(api))
+
+    await setFrame(1)
+    await fiveMinuteBounds('10:00–10:05')
+    await slider.press('PageDown')
+    await at('10:05')
+    await fiveMinuteBounds('10:05–10:10')
+    await setFrame(15)
+    await fiveMinuteBounds('10:05–10:10')
+    await activate(close)
+    await dialog.waitFor({ state: 'hidden' })
+    await preserved(timeframe).waitFor()
   } finally {
     if (cdp) await cdp.detach()
   }
 
   return { slots: 15, reached: 7, closedAbove: 3, repeatedLows: ['10:00', '10:01'],
     missingMinute: '10:20', missingSecond: '10:00:05', formingParentExcluded: true,
-    rangeAndPinPreserved: true, navigationResumed: true }
+    rangeAndPinPreserved: true, navigationResumed: true,
+    fiveMinute: { slots: 5, entry: ['hold', 'button', 'm'], formingParentExcluded: true,
+      openAcrossTimeframes: [5, 1, 15] } }
 }

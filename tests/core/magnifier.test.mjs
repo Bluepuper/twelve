@@ -69,6 +69,64 @@ test('10:15 replay magnifies one closed candle into 15 published minutes, with n
   })
 })
 
+test('5m detail uses its own UTC bounds, tied extremes, gaps and full-candle breakout counts', () => {
+  const five = 5 * M
+  const bars = Array.from({ length: 17 }, (_, i) => flat(at(i)))
+  bars[4].high = 110
+  bars[10].low = 90
+  bars[5].high = bars[8].high = 102
+  bars[8].close = 102
+  bars[6].low = bars[9].low = 98
+  const state = new ChartState({ timeframeMs: five })
+  const input = state.setSeries(SERIES)
+  assert.ok(input.setMinutes(history(bars.filter((_, i) => i !== 7))))
+  state.setRange(at(5), at(6))
+  state.setBreakout(101)
+  const view = state.magnifyAt(at(5), five)
+  assert.deepEqual([view.startMs, view.endMs, view.previousMs, view.nextMs], [at(5), at(10), at(0), at(10)])
+  assert.deepEqual(view.bar, { open: 100, high: 102, low: 98, close: 100, volume: 0 })
+  assert.deepEqual(view.minutes.map(m => m.startMs), [5, 6, 7, 8, 9].map(at))
+  assert.equal(view.minutes[2].kind, 'missing')
+  assert.deepEqual(marked(view, 'high'), [at(5), at(8)])
+  assert.deepEqual(marked(view, 'low'), [at(6), at(9)])
+  assert.deepEqual(view.level, {
+    price: 101, direction: 'up', reached: 2, closedBeyond: 1, unknownReach: 1, unknownClose: 1,
+  })
+  assert.equal(state.magnifyAt(at(0), five).previousMs, null)
+  assert.equal(state.magnifyAt(at(10), five).nextMs, null)
+  assert.equal(state.magnifyAt(at(15), five), null) // Forming.
+  assert.equal(state.magnifyAt(at(6), five), null) // Misaligned.
+  assert.equal(state.magnifyAt(at(5)), null) // The original one-argument read stays 15m.
+  for (const duration of [S, M, 30 * M, parent, five]) {
+    state.setTimeframe(duration)
+    assert.equal(state.canMagnify, duration === five || duration === parent)
+    assert.deepEqual(state.magnifyAt(at(5), five), view)
+    if (!state.canMagnify) assert.equal(state.magnifyAt(at(0), duration), null)
+  }
+})
+
+test('a closed 5m candle has its own recorded seconds while the surrounding 15m candle forms', () => {
+  const five = 5 * M
+  const slots = Array.from({ length: 301 }, (_, i) => flat(i * S))
+  slots[299].high = 101
+  slots[300].high = 102
+  const { state, snapshot, push } = load(slots)
+  state.setTimeframe(five)
+  assert.equal(state.magnifyAt(0), null)
+  const view = state.magnifyAt(0, five)
+  assert.equal(view.nextMs, null)
+  assert.equal(view.bar.high, 101)
+  assert.deepEqual(marked(view, 'high'), [4 * M])
+  assert.equal(view.minutes[4].seconds.priced, 60)
+  assert.deepEqual(state.recordedSecondsAt(4 * M), slots.slice(240, 300))
+  push(flat(0, 103))
+  const corrected = state.magnifyAt(0, five)
+  assert.deepEqual(marked(corrected, 'high'), [0])
+  const recovery = state.setSeries(SERIES)
+  assert.equal(recovery.setHistory({ ...snapshot, seq: 2, fromMs: S, slots: slots.slice(1) }), false)
+  assert.deepEqual(state.magnifyAt(0, five), corrected)
+})
+
 test('mark every repeated extreme, leave a gap in place and refresh only from accepted history', () => {
   const bars = Array.from({ length: 15 }, (_, i) => flat(i * M))
   for (const i of [1, 4, 8]) bars[i].high = 102
@@ -244,4 +302,7 @@ test('a coarser source cannot supply seconds or fabricate a one-minute breakdown
   assert.equal(state.recordedSecondsAt(0), null)
   const coarse = load([flat(0), flat(5 * M), flat(10 * M)], 5 * M)
   assert.equal(coarse.state.magnifyAt(0), null)
+  coarse.state.setTimeframe(5 * M)
+  assert.equal(coarse.state.canMagnify, false)
+  assert.equal(coarse.state.magnifyAt(0, 5 * M), null)
 })
