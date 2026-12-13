@@ -2,7 +2,7 @@
 
 Measure a move between two UTC times, then inspect the candles that explain it. In the replay, 50 minutes finish flat after a **1.79% drawdown**. A later correction reverses which level came first inside one candle. Every range statistic stays the same.
 
-[Open Twelve Data](http://127.0.0.1:4173/demo/#twelve) · [Open Synthetic replay](http://127.0.0.1:4173/demo/#replay) · [Watch the 60-second walkthrough](evidence/features/walkthrough.webm) · [Feature verification](evidence/features/README.md) · [BTC/USD history measurements](evidence/history/README.md)
+[Open the hosted replay](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Watch the 60-second walkthrough](evidence/features/walkthrough.webm) · [Feature verification](evidence/features/README.md) · [BTC/USD history measurements](evidence/history/README.md)
 
 ![A pinned UTC range with the corrected 10:42 minute and the earlier upper hit alongside the lower hit seen now](evidence/features/browser/featuresMouse.png)
 

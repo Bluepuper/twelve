@@ -3,6 +3,7 @@
   "buildCommand": "npm run build:site",
   "outputDirectory": "public",
   "redirects": [
+    { "source": "/demo/", "destination": "/", "permanent": false },
     { "source": "/demo/:path*", "destination": "/", "permanent": false }
   ],
   "headers": [
