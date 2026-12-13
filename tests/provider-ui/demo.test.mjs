@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
 import { startServer } from '../../server/server.mjs'
 import { assertLayout, button, reading } from '../acceptance/interactions.mjs'
-import { renderedCandles } from './candles.mjs'
+import { renderedCandles, renderedCoverage } from './candles.mjs'
 
 const key = 'provider-ui-injected-value'
 const minute = Date.parse('2025-05-01T10:42:00Z') / 1000
@@ -142,7 +142,7 @@ test('closed REST candles paint before any quote and stay interactive until prov
   upstream.quote(66, 100002)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
   assert.deepEqual(await reading(page), ['100000.00', '100000.61', '100000.00', '100000.61', '62'])
-  assert.equal(await page.locator('.wc-quality').innerText(), 'Incomplete')
+  assert.equal(await page.locator('.wc-quality').innerText(), 'Sparse quotes')
   assert.deepEqual(await canvas.boundingBox(), box)
   assert.equal(connections.length, 1)
   assert.ok(await chart.evaluate(node => node.isSameNode(document.querySelector('.wc-chart'))))
@@ -189,7 +189,8 @@ test('historical prices support touch, keyboard navigation and timeframe changes
     assert.deepEqual(await reading(page), bar)
     await assertLayout(page)
     if (frame === '5m') {
-      const newest = (await renderedCandles(canvas)).at(-1)
+      const [incomplete, newest] = (await renderedCandles(canvas)).slice(-2)
+      assert.deepEqual(await renderedCoverage(canvas, [incomplete.x]), [{ hatch: false, marker: 'amber' }])
       const bounds = await canvas.boundingBox()
       await page.touchscreen.tap(bounds.x + newest.x, bounds.y + bounds.height / 2)
       const spoken = page.locator('.wc-primary [role=status]')
@@ -401,8 +402,13 @@ test('warm reload keeps published candle boundaries when the relay restores spar
   resumed.accept()
   resumed.quote(120, 100002)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
+  await paint(page)
   assert.equal(historyRequests.length, 1)
   assert.deepEqual(await renderedCandles(canvas), cached)
+  assert.deepEqual(await renderedCoverage(canvas, cached.map(({ x }) => x)), [
+    { hatch: false, marker: null },
+    { hatch: false, marker: null },
+  ])
   assert.deepEqual(await reading(page), latest)
   const box = await canvas.boundingBox()
   await page.mouse.move(box.x + cached[0].x, box.y + box.height / 2)
@@ -543,7 +549,7 @@ test('configured source renders preview, closed quotes, gaps and corrections wit
   assert.deepEqual(await reading(page), ['100000.00', '100000.50', '100000.00', '100000.50', '2'])
   assert.equal(await page.locator('.wc-quality').innerText(), 'Forming')
   for (const [sec, value] of [[2, 100003], [3, 99997], [5, 100000], [60, 100000.7]]) upstream.quote(sec, value)
-  await page.locator('.wc-quality').filter({ hasText: 'Incomplete' }).waitFor()
+  await page.locator('.wc-quality').filter({ hasText: /^Sparse quotes$/ }).waitFor()
   const canvas = page.locator('.wc-main')
   await canvas.press('ArrowLeft')
   await canvas.press('Enter')
@@ -638,7 +644,7 @@ test('sixty seconds of local arrival time cannot advance a repeated provider tim
   peer.quote(66, 100002)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
   assert.deepEqual(await reading(page), ['100000.00', '100001.00', '100000.00', '100001.00', '2'])
-  assert.equal(await page.locator('.wc-quality').innerText(), 'Incomplete')
+  assert.equal(await page.locator('.wc-quality').innerText(), 'Sparse quotes')
   assert.equal(connections.length, 1)
   await page.clock.fastForward(11_000)
   await until(() => peer.closed)

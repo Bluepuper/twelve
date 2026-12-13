@@ -121,8 +121,7 @@ export function mountQuotes(element, { endpoint, hosted = false } = {}) {
     const context = staleHistory ? 'Stale history. ' : historyProblem
     const live = offline ? 'Disconnected. Reconnect to resume live quotes.'
       : problem ? problem + (stopped ? '' : ' Retrying…')
-      : ready && hasHistory ? 'Gaps mark missing minutes or unobserved live seconds.'
-      : ready ? 'Gaps mark provider seconds with no observed quote.'
+      : ready ? 'Quotes can share a timestamp. Stripes mark minutes with no prices.'
       : receiving ? 'A later provider timestamp closes the first second.'
       : hasHistory ? 'Showing closed minutes while we wait for a live quote.'
       : 'Waiting for the first BTC/USD quote from Twelve Data.'

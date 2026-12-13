@@ -29,7 +29,9 @@ export type Inspection = { upper: Hit, lower: Hit, provisionalOpen: boolean } & 
 export type Bucket = {
   startMs: number
   bar: Bar | null
-  state: 'forming' | 'incomplete' | 'complete'
+  /** Sparse quote candles have prices but lack some finer observations.
+   * Incomplete quote candles lack coverage for at least one whole minute. */
+  state: 'forming' | 'incomplete' | 'sparse' | 'complete'
   truncated: boolean
   /** Minute history contributes to OHLC. The bar's volume counts live data only. */
   history?: 'only' | 'mixed'

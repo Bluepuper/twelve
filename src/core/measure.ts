@@ -34,7 +34,7 @@ function summarize(data: Data, start: number, end: number, quotes: boolean, earl
     const expiredEnd = t < edge && (t < frontier - DAY || earliest < edge) ? edge : t
     const kind: Kind = expiredEnd === t + MINUTE ? 'expired' : forming ? 'forming'
       : !bar ? minute?.state === 'complete' ? 'empty' : 'missing'
-      : !history && minute?.state === 'incomplete' ? 'partial' : null
+      : !history && minute?.state !== 'complete' ? 'partial' : null
     if (kind) coverage[kind]++
     if (bar && (!forming || !visit)) {
       coverage.priced++

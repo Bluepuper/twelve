@@ -34,7 +34,9 @@ Run `npm run demo` and open [BTC/USD](http://127.0.0.1:4173/demo/#twelve). Resta
 
 The first viewer starts one [time series request](https://twelvedata.com/docs/market-data/time-series) and one [price subscription](https://twelvedata.com/docs/websocket/websocket-getting-started) in parallel. The chart draws closed minutes as soon as they arrive. Pan back up to a day, move the crosshair to read prices, or switch to 5m or 15m. The chart calculates those intervals locally. In the [measured run](evidence/history/README.md), 57 candles appeared in **2.346 s cold** and **77 ms warm**, before the first quote on either page.
 
-The [price and arrival preview](evidence/design/live-quotes.png) updates with each quote. Many quotes can share a timestamp for about a minute. Only a later provider timestamp closes a second. Missing seconds remain gaps. The chart rounds prices to cents and counts received quotes. **History** and **Mixed** candles include minute data that cannot establish the order of two observations. They show a dash for the count. Choose a closed live candle to inspect the available seconds and pin them. Live coverage remains unverified.
+The [price and arrival preview](evidence/design/live-quotes.png) updates with each quote. Many quotes can share one provider timestamp for about a minute. Only a later timestamp closes a second. The chart rounds prices to cents and counts received quotes. Live coverage remains unverified.
+
+**Sparse quotes** means a closed candle has prices for each minute but some seconds are unobserved. Even 60 quotes can share a single timestamp. Choose a closed live candle to inspect the available seconds and pin them. **History** and **Mixed** candles include published minute prices, so they show a dash for the quote count and cannot establish the order of two observations. An amber underline marks missing minutes within a priced candle. Stripes mark a gap with no prices.
 
 ### History requests and recovery
 

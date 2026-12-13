@@ -109,7 +109,7 @@ test('quote streams keep published minute prices over sparse observations in eit
     if (!minutesFirst) assert.ok(input.setMinutes(context))
     for (const { startMs, ...prices } of [first, last]) {
       assert.deepEqual(state.bucket(startMs), { startMs, bar: { ...prices, volume: 0 },
-        history: 'only', stale: true, state: 'incomplete', truncated: false })
+        history: 'only', stale: true, state: 'complete', truncated: false })
     }
     assert.equal(state.frontierMs, live.closedBeforeMs)
     assert.equal(state.lastPriceMs, at(1))
@@ -130,6 +130,94 @@ test('quote streams keep published minute prices over sparse observations in eit
       assert.equal(state.bucket(start).history, 'mixed')
       assert.deepEqual(state.bucket(start).bar, { open: 100, high: 110, low: 97, close: 99, volume: 7 })
     }
+  }
+})
+
+test('closed quote candles distinguish sparse seconds from missing UTC minutes without proving endpoints', () => {
+  const state = new ChartState({ timeframeMs: MINUTE, quoteStream: true })
+  const input = state.setSeries(SERIES)
+  const ticks = Array.from({ length: 15 }, (_, i) => price(at(i) + 5 * SECOND, 100 + i, 60))
+  assert.ok(input.setHistory(snapshot(ticks[0].startMs, at(15), ticks)))
+  assert.equal(state.bucket(start).state, 'sparse')
+  assert.equal(state.bucket(start).truncated, true)
+  assert.equal(state.bucket(at(1)).state, 'sparse')
+  assert.equal(state.candleAt(start).coverage.partial, 1)
+  state.setRange(start, at(15))
+  const observed = state.getRange()
+  assert.equal(observed.coverage.priced, 15)
+  assert.equal(observed.coverage.partial, 15)
+  assert.deepEqual(observed.volume, { unit: 'quotes', value: 900, minutes: 15, partial: true })
+  assert.equal(observed.open, null)
+  assert.equal(observed.close, null)
+  assert.equal(observed.returnRatio, null)
+  assert.equal(state.inspect(start, 102, 99).reason, 'missing-coverage')
+  for (const minutes of [5, 15]) {
+    state.setTimeframe(minutes * MINUTE)
+    assert.equal(state.bucket(start).state, 'sparse')
+  }
+
+  input.push({ ...cursor, seq: 2, closedBeforeMs: at(15), slot: { startMs: ticks[2].startMs, missing: true } })
+  for (const minutes of [15, 5, 1]) {
+    state.setTimeframe(minutes * MINUTE)
+    const bucket = state.bucket(minutes === 1 ? at(2) : start)
+    assert.equal(bucket.state, 'incomplete')
+    assert.equal(bucket.bar === null, minutes === 1)
+  }
+  assert.equal(state.getRange().coverage.missing, 1)
+  assert.ok(input.setMinutes(history([candle(at(2), 50)])))
+  assert.equal(state.bucket(at(2)).state, 'complete')
+  assert.equal(state.getRange().coverage.missing, 0)
+  assert.equal(state.getRange().coverage.partial, 14)
+  for (const minutes of [5, 15]) {
+    state.setTimeframe(minutes * MINUTE)
+    assert.equal(state.bucket(start).state, 'sparse')
+    assert.equal(state.bucket(start).history, 'mixed')
+  }
+  assert.ok(input.setMinutes(history(ticks.map((_, i) => candle(at(i), 80 + i)))))
+  assert.equal(state.bucket(start).state, 'complete')
+  assert.equal(state.bucket(start).history, 'only')
+  assert.equal(state.getRange().volume.value, null)
+})
+
+test('a late quote can resolve a missing minute in a quote-only group without changing replay semantics', () => {
+  for (const quoteStream of [false, true]) {
+    const state = new ChartState({ timeframeMs: 5 * MINUTE, quoteStream })
+    const input = state.setSeries(SERIES)
+    const ticks = [0, 1, 3, 4].map(i => price(at(i), 100))
+    assert.ok(input.setHistory(snapshot(start, at(5) - SECOND, ticks)))
+    assert.equal(state.bucket(start).state, 'forming')
+    input.push({ ...cursor, seq: 2, closedBeforeMs: at(5), slot: price(at(5) - SECOND, 103) })
+    assert.equal(state.bucket(start).state, 'incomplete')
+    input.push({ ...cursor, seq: 3, closedBeforeMs: at(5), slot: price(at(2), 104) })
+    assert.equal(state.bucket(start).state, quoteStream ? 'sparse' : 'incomplete')
+    assert.equal(state.bucket(start).bar.volume, 6)
+  }
+})
+
+test('a mixed quote candle is forming while one priced minute still awaits closure or published prices', () => {
+  for (const minutesFirst of [true, false]) {
+    const state = new ChartState({ timeframeMs: 5 * MINUTE, quoteStream: true })
+    const input = state.setSeries(SERIES)
+    const bars = [0, 1, 3, 4].map(i => candle(at(i), 100 + i))
+    if (minutesFirst) assert.ok(input.setMinutes(history(bars)))
+    assert.ok(input.setHistory(snapshot(at(2), at(2) + SECOND, [price(at(2), 80)])))
+    if (!minutesFirst) assert.ok(input.setMinutes(history(bars)))
+    assert.equal(state.candleAt(start).coverage.priced, 5)
+    assert.equal(state.candleAt(start).coverage.missing, 0)
+    assert.equal(state.candleAt(start).forming, true)
+    assert.equal(state.bucket(start).state, 'forming')
+    assert.equal(state.bucket(start).bar.low, 79)
+    if (minutesFirst) {
+      input.push({ ...cursor, seq: 2, closedBeforeMs: at(3), slot: price(at(2) + SECOND, 81) })
+      assert.equal(state.bucket(start).state, 'sparse')
+      assert.equal(state.bucket(start).bar.low, 79)
+    } else {
+      assert.ok(input.setMinutes(history([...bars, candle(at(2), 102)])))
+      assert.equal(state.bucket(start).state, 'complete')
+      assert.equal(state.bucket(start).bar.low, 99)
+      assert.equal(state.frontierMs, at(2) + SECOND)
+    }
+    assert.equal(state.candleAt(start).forming, false)
   }
 })
 

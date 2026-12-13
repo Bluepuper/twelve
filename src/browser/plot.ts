@@ -41,8 +41,10 @@ function timeInterval(msPerLabel: number): number {
     .find(m => m * 60_000 >= msPerLabel) ?? 1440) * 60_000
 }
 
+const coverageLabel = { forming: 'Forming', incomplete: 'Incomplete', sparse: 'Sparse quotes', complete: '' }
+
 function reading(bucket: Bucket): Reading {
-  const coverage = bucket.state === 'forming' ? 'Forming' : bucket.state === 'incomplete' ? 'Incomplete' : ''
+  const coverage = coverageLabel[bucket.state]
   if (bucket.history) {
     const source = bucket.history === 'mixed' ? 'Mixed' : 'History'
     return { timeMs: bucket.startMs, bar: bucket.bar, history: bucket.history, coverage,
@@ -118,9 +120,9 @@ export class Plot {
       // bars in the strip, while a crosshair always reads the plotted candle.
       const historical = detail.source === 'history' || detail.source === 'mixed'
       const label = this.quotes ? (state.detail.seen ? 'Pinned quotes' : 'Received quotes') : 'Observations'
-      const incomplete = this.quotes && detail.endMs - detail.startMs === tf &&
-        state.bucket(detail.startMs)?.state === 'incomplete'
-      info = { timeMs: detail.startMs, bar: state.detail.now.bar, status: historical ? label : incomplete ? 'Incomplete' : '' }
+      const selected = this.quotes && state.bucket(detail.startMs, detail.endMs - detail.startMs)
+      info = { timeMs: detail.startMs, bar: state.detail.now.bar,
+        status: historical ? label : selected ? coverageLabel[selected.state] : '' }
     } else if (latest) info = reading(latest)
     const point = mark && ('timeMs' in mark ?
       { x: tx(mark.timeMs + tf / 2), y: py(state.bucket(mark.timeMs)?.bar?.close ?? (range.min + range.max) / 2) } : mark)

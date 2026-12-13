@@ -110,6 +110,8 @@ The core keeps minute bars separate from the rolling, time-indexed observation a
 
 The last-price marker uses the same source as the latest displayed minute. A live update invalidates only affected aggregates, including retention edges and new gaps. Historical trade volume is discarded. Published prices never fill missing observation slots or advance the live frontier.
 
+In quote mode the chart distinguishes missing minutes from unobserved seconds. **Sparse quotes** marks a closed candle with minute prices and gaps in the underlying quote observations. Those observations remain partial for range calculations and inspection. A published minute with sparse overlapping observations has full minute prices. The chart reserves the amber underline for a priced candle missing whole minutes and stripes for a gap without prices.
+
 Historical and mixed candles support ordinary inspection, including UTC bounds, available prices, source, freshness and coverage. They cannot start a new level inspection or pin. A live pin saved before an overlap keeps its original time bounds, and both versions of its inspection use only observation slots. Only an advancing live frontier can close live candles or expire the pin through retention.
 
 With a saved quote pin, the displayed candle and its underlying observations can change independently. A published minute can supply the range prices while the pin still reports an earlier set of received quotes. The inspector labels the pinned values and distinguishes the latest accepted change to those observations from a history refresh. A correction in the observations alone cannot alter the published OHLC or add quote counts to the range.

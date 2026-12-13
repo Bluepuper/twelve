@@ -119,6 +119,7 @@
 .wc-reading b { color: var(--wc-ink); font-weight: 600; }
 .wc-time { font-weight: 550; }
 .wc-quality { color: #8a5405; font-weight: 600; }
+.wc-quality.wc-neutral { color: var(--wc-muted); }
 .wc-reading .wc-quality:empty { display: none; }
 .wc-chart canvas { display: block; width: 100%; min-width: 0; }
 .wc-main {

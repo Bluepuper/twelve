@@ -397,7 +397,11 @@ export class Data {
   #aggregateDisplay(startMs: number, duration: number, first: number, frontier: number): Bucket {
     const end = startMs + duration
     const truncated = startMs < first
-    let incomplete = truncated
+    // A subscription can start partway through the first priced minute.
+    // Only a missing whole minute is a gap on a quote chart.
+    let incomplete = truncated && (!this.#quoteStream || startMs + MINUTE <= first)
+    let forming = end > frontier
+    let sparse = false
     let hasHistory = false
     let hasLive = false
     let bar: Bar | null = null
@@ -405,10 +409,15 @@ export class Data {
       let live = this.liveBucket(t, MINUTE)
       if (live && t < first && first > this.firstMs!) live = this.#aggregate(t, MINUTE, first)
       const historical = live?.state === 'complete' ? undefined : this.#minutes.get(t)
-      if (live ? live.state !== 'complete' : !historical) incomplete = true
       // A sparse quote snapshot can contain only a few seconds of a closed
       // minute. Use the published OHLC as a unit and keep evidence separate.
-      const observed = this.#quoteStream && historical ? null : live?.bar
+      const published = this.#quoteStream && historical
+      if (!published) {
+        if (this.#quoteStream && live?.state === 'forming') forming = true
+        else if (live?.state === 'sparse') sparse = true
+        else if (live ? live.state !== 'complete' : !historical) incomplete = true
+      }
+      const observed = published ? null : live?.bar
       const prices = observed ?? historical
       if (!prices) continue
       if (observed) hasLive = true
@@ -429,16 +438,29 @@ export class Data {
     if (!hasHistory && (startMs >= first || first <= this.firstMs!)) {
       bar = live?.bar ?? null
     }
-    const forming = end > frontier || (!hasHistory && live?.state === 'forming')
+    if (!hasHistory && live?.state === 'forming') forming = true
     const result: Bucket = {
       startMs, bar, truncated,
-      state: forming ? 'forming' : incomplete ? 'incomplete' : 'complete',
+      state: forming ? 'forming' : incomplete ? 'incomplete' : sparse ? 'sparse' : 'complete',
     }
     if (hasHistory) {
       result.history = hasLive ? 'mixed' : 'only'
       result.stale = this.#minuteStale
     }
     return result
+  }
+
+  #partialState(startMs: number, duration: number, prices: Bar | null): Bucket['state'] {
+    if (!this.#quoteStream || !prices || MINUTE % this.series.baseMs !== 0) return 'incomplete'
+    // The 1m cache is built before its parents. A verified empty minute
+    // has coverage, but an absent or wholly unobserved minute does not.
+    if (duration > MINUTE) {
+      for (let t = startMs; t < startMs + duration; t += MINUTE) {
+        const minute = this.liveBucket(t, MINUTE)
+        if (!minute || minute.state === 'incomplete') return 'incomplete'
+      }
+    }
+    return 'sparse'
   }
 
   #aggregate(startMs: number, duration: number, first = this.firstMs!): Bucket {
@@ -467,7 +489,7 @@ export class Data {
     }
     return {
       startMs, bar: prices && this.#bar(prices), truncated,
-      state: end > frontier ? 'forming' : incomplete ? 'incomplete' : 'complete',
+      state: end > frontier ? 'forming' : incomplete ? this.#partialState(startMs, duration, prices) : 'complete',
     }
   }
 }

@@ -283,8 +283,8 @@ export class ChartState {
     this.#changed()
   }
 
-  bucket(startMs: number): Bucket | null {
-    return this.#data?.bucket(startMs, this.#timeframeMs) ?? null
+  bucket(startMs: number, duration = this.#timeframeMs): Bucket | null {
+    return this.#data?.bucket(startMs, duration) ?? null
   }
 
   visible(overscan = 1): Bucket[] {

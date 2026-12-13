@@ -186,6 +186,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     }
     setText(time, clock(info.timeMs) + ' UTC')
     setText(quality, info.status)
+    quality.classList.toggle('wc-neutral', quotes && info.status !== 'Incomplete' && info.status !== 'Stale history')
     const context = info.history ? [info.coverage, 'No second-level evidence'].filter(Boolean).join(' · ') : ''
     if (quality.title !== context) quality.title = context
     setText(pointerPrice, info.pointerPrice ? 'Pointer ' + info.pointerPrice : '')

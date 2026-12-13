@@ -145,7 +145,7 @@ export class Inspector {
     this.hint = el(this.prompt, 'span')
     if (quotes) {
       const key = el(this.prompt, 'div', 'wc-key')
-      el(key, 'span', '', 'Incomplete candle')
+      el(key, 'span', '', 'Missing minutes')
       el(key, 'span', '', 'No prices')
     }
     this.sheet = el(host, 'div', 'wc-sheet')
