@@ -1,6 +1,6 @@
 # Verification plan
 
-Record the build, environment, inputs, expected and observed results and whether each check passed, failed or remains unrun. Browser and benchmark artifacts go to `test-results/`. [Recorded live measurements](../evidence/history/README.md)
+Record the build, environment, inputs, expected and observed results and whether each check passed, failed or remains unrun. Browser and benchmark artifacts go to `test-results/`. [Recorded live measurements](measurements.md)
 
 ## Compare prices and pinned observations
 

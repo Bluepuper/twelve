@@ -1,6 +1,6 @@
 # Chart engine and feed contract
 
-Published minute history and live observations share a chart while retaining separate coverage and recovery rules. [Recorded BTC/USD measurements](../evidence/history/README.md)
+Published minute history and live observations share a chart while retaining separate coverage and recovery rules. [Recorded BTC/USD measurements](measurements.md)
 
 ## Boundaries
 

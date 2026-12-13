@@ -2,7 +2,7 @@
 
 Explore BTC/USD candles, measure a price move, see which breakouts held and compare entry times. The chart combines published minute prices with quotes received from Twelve Data.
 
-[Open the BTC/USD chart](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Design research](docs/research.md) · [Recorded live measurements](evidence/history/README.md)
+[Open the BTC/USD chart](https://twelve-sable.vercel.app/) · [Run Twelve Data locally](#connect-twelve-data) · [Design research](docs/research.md) · [Recorded live measurements](docs/measurements.md)
 
 ## Connect Twelve Data
 
@@ -25,7 +25,7 @@ The site requests recent closed minutes and streams BTC/USD quotes through `/api
 
 Set `TWELVE_DATA_API_KEY` as a Production environment variable in the Vercel project and redeploy after changing it. Vercel runs `npm run build:site` to publish the browser files and deploys the Node.js function separately. Each warm function instance shares a subscription across its viewers. A reconnect can reach a different instance with less history. When recovery rejects that history, **Start fresh** starts a new chart and clears selections. [Vercel environment variables](https://vercel.com/docs/environment-variables) · [Vercel WebSockets](https://vercel.com/docs/functions/websockets)
 
-The first viewer starts one [time series request](https://twelvedata.com/docs/market-data/time-series) and one [price subscription](https://twelvedata.com/docs/websocket/websocket-getting-started) in parallel. The chart draws the latest 24 hours of closed minutes as soon as they arrive. In the [measured run](evidence/history/README.md), 57 candles appeared in **2.346 s cold** and **77 ms warm**, before the first quote on either page.
+The first viewer starts one [time series request](https://twelvedata.com/docs/market-data/time-series) and one [price subscription](https://twelvedata.com/docs/websocket/websocket-getting-started) in parallel. The chart draws the latest 24 hours of closed minutes as soon as they arrive. In the [measured run](docs/measurements.md), 57 candles appeared in **2.346 s cold** and **77 ms warm**, before the first quote on either page.
 
 **Choose a candle interval.** The chart starts at **1m**. Use the **1m**, **5m** and **15m** shortcuts, or open **More** to see all intervals. **Historical + live** covers 1m, 3m, 5m, 15m, 30m, 1h, 2h and 4h. **Live only** covers 1s, 5s, 10s, 15s and 30s. Switching intervals keeps your pinned candle and measured range.
 

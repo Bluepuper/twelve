@@ -8,3 +8,13 @@
 !/.env.example
 
 /test-results/
+
+# Local project instructions, planning notes and verification artifacts
+/AGENTS.md
+/TASK.md
+/FEATURE_ROADMAP.md
+/PLAN.md
+/FEATURE_PLAN.md
+/*_SESSION.md
+/work/
+/evidence/
