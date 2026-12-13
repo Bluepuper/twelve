@@ -1,0 +1,15 @@
+# Only the chart, demo and synthetic replay are needed for the hosted build.
+/*
+!/vercel.json
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/src/
+!/demo/
+!/fixtures/
+!/scripts/
+/scripts/*
+!/scripts/build-site.mjs
+!/server/
+/server/*
+!/server/replay.mjs

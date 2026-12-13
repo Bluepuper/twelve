@@ -1,7 +1,7 @@
 import { init } from '../dist/chart.js'
 import { FOCUS, MINUTE, SERIES, TIE } from '../fixtures/minutes.mjs'
 import { replayConnection } from './reference-feed.js'
-import { mountQuotes } from './quotes.js'
+import { createReplaySession, provider } from './host.js'
 
 const element = id => document.getElementById(id)
 const host = element('chart')
@@ -19,7 +19,7 @@ const reconnect = element('reconnect')
 const retry = element('retry')
 
 function mountReplay() {
-  const session = crypto.randomUUID()
+  const session = createReplaySession()
   const controls = new AbortController()
   const { signal } = controls
   let ready = false
@@ -102,7 +102,7 @@ function mountReplay() {
     notice.textContent = ''
   }
   const connection = replayConnection(SERIES, {
-    session,
+    feed: session.feed,
     setSeries: series => chart.setSeries(series),
     accepted(fromMs) {
       failed = false
@@ -146,8 +146,7 @@ function mountReplay() {
       observer.disconnect()
       controls.abort()
       connection.destroy()
-      // Best effort on navigation. The server also expires inactive mounts.
-      fetch('/control/' + session + '/end', { method: 'POST', keepalive: true }).catch(() => {})
+      session.end()
     },
   })
   observer.observe(host, { subtree: true, attributes: true, attributeFilter: ['data-pinned', 'data-minute', 'data-range'] })
@@ -156,9 +155,8 @@ function mountReplay() {
     busy = true
     sync()
     try {
-      const response = await fetch('/control/' + session + '/' + action, { method: 'POST', signal })
+      await session.request(action, signal)
       if (signal.aborted || expired) return
-      if (!response.ok) throw new Error('Replay command unavailable')
       if (action === 'revise') {
         revised = true
         notice.textContent = offline ? 'Revised offline. Reconnect to compare.' : ''
@@ -200,6 +198,13 @@ function mountReplay() {
 }
 
 const sources = [element('twelve'), element('replay')]
+if (!provider) {
+  element('setup-label').textContent = 'Local only'
+  element('setup-title').textContent = 'Run Twelve Data locally'
+  element('setup-message').textContent = 'Live quotes need a local server. Your API key stays on your computer.'
+  element('setup-local').hidden = false
+  element('setup-check').hidden = true
+}
 // A source hash selects a feed. Browsers also focus its matching button on
 // initial navigation, even if the user hasn't interacted with the page yet.
 window.addEventListener('load', () => {
@@ -233,14 +238,7 @@ async function navigate(event) {
   }
   disconnect.hidden = reconnect.hidden = retry.hidden = true
 
-  let configured
-  try {
-    const response = await fetch('/config', { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) })
-    if (response.ok) {
-      const config = await response.json()
-      if (typeof config.twelveData === 'boolean') configured = config.twelveData
-    }
-  } catch { /* The explicit replay shortcut still works if the check fails. */ }
+  const configured = provider ? await provider.configured(signal) : false
   if (signal.aborted) return
   preferred = element(configured === false ? 'replay' : 'twelve')
   active = requested ?? preferred
@@ -256,6 +254,10 @@ async function navigate(event) {
   document.title = 'Which came first? · ' + active.querySelector('span').textContent
   if (active.id === 'twelve' && !configured) {
     element('setup').hidden = false
+    if (!provider) {
+      status.textContent = 'Local only'
+      return
+    }
     const unavailable = configured === undefined
     status.dataset.state = unavailable ? 'stale' : 'loading'
     status.textContent = unavailable ? 'Unavailable' : 'Setup needed'
@@ -268,7 +270,7 @@ async function navigate(event) {
   if (active.id === 'twelve') {
     element('market').hidden = false
     element('resolution').textContent = 'Prices round to cents. Counts reflect quotes received. Trade volume is unavailable.'
-    unmount = mountQuotes(element)
+    unmount = provider.mount(element)
   } else {
     element('scenario').hidden = element('reset').hidden = false
     element('resolution').textContent = 'Times mark the start of each observed bar in UTC.'

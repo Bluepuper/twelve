@@ -57,12 +57,20 @@
         <h2 id="setup-title">Connect your live feed</h2>
         <p id="setup-message" role="status">Your credentials stay on the local server.</p>
       </div>
-      <div class="setup-steps">
+      <div class="setup-steps" id="setup-check">
         <ol>
           <li>In the project folder, run <code>npm run setup:key</code> and enter the key in your terminal.</li>
           <li>Restart the local server with <code>npm run demo</code>.</li>
         </ol>
         <button type="button" id="check">Check connection</button>
+      </div>
+      <div class="setup-steps" id="setup-local" hidden>
+        <ol>
+          <li>Download the project and run <code>npm ci</code> with Node.js 22.18 or later.</li>
+          <li>Run <code>npm run setup:key</code> and enter your key in the terminal.</li>
+          <li>Run <code>npm run demo</code> and open the local address it prints.</li>
+        </ol>
+        <a href="https://github.com/Bluepuper/twelve#connect-twelve-data">View the setup guide on GitHub</a>
       </div>
     </section>
     <section class="scenario" id="scenario" aria-label="Replay controls" hidden>

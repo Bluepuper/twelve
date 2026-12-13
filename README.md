@@ -6,6 +6,14 @@ Measure a move between two UTC times, then inspect the candles that explain it. 
 
 ![A pinned UTC range with the corrected 10:42 minute and the earlier upper hit alongside the lower hit seen now](evidence/features/browser/featuresMouse.png)
 
+## Hosted demo
+
+The Vercel site opens **Synthetic replay**. Choose **50m range**, select **10:42**, then choose **Pin** and **Revise 10:42:06**. Switch between **As seen** and **Now** to compare the two versions.
+
+The replay runs in your browser with a separate session in each tab. For live BTC/USD quotes, [connect Twelve Data locally](#connect-twelve-data). The hosted build needs no API key.
+
+Vercel runs `npm run build:site` and serves `public/`. To preview the same build locally, run `npm ci`, then `npm run build:site` and serve `public/` from the root of a local web server.
+
 ## Run locally
 
 Use Node.js 22.18 or later and npm. From the repository root, run the following commands.
@@ -66,9 +74,9 @@ Both versions of 10:42 open at 100.00, reach 101.40 and 98.60, and close at 100.
 
 ### Repeat the correction offline
 
-Reset, select **50m range**, pin 10:42 and drag to an earlier time. Select **Disconnect**, wait for **Offline**, choose **Revise 10:42:06**, then **Reconnect**. The server deliberately offers only its latest ten seconds on the first reconnect. Watch for the rejection and recovery notice. The short snapshot leaves both selections, the viewport and the earlier result intact. Full history reveals the change once, labeled **First seen during recovery**. The original evidence remains available under **As seen**. Use **Go live** to resume following.
+Reset, select **50m range**, pin 10:42 and drag to an earlier time. Select **Disconnect**, wait for **Offline**, choose **Revise 10:42:06**, then **Reconnect**. The replay deliberately offers only its latest ten seconds on the first reconnect. Watch for the rejection and recovery notice. The short snapshot leaves both selections, the viewport and the earlier result intact. Full history reveals the change once, labeled **First seen during recovery**. The original evidence remains available under **As seen**. Use **Go live** to resume following.
 
-Each page has a separate in-memory replay. A disconnected session normally expires after five minutes. If the session has expired or the server has restarted, the page keeps the stale view and offers **Reset** to start over. Reset discards both selections.
+On the local server, a disconnected session normally expires after five minutes. If the session has expired or the server has restarted, the page keeps the stale view and offers **Reset** to start over. The hosted replay stays in the tab until you reload, reset or switch sources. Reset discards both selections.
 
 ## How to interpret the evidence
 
@@ -97,6 +105,7 @@ The original [plan](PLAN.md), [research](docs/research.md), [engine contract](do
 | `npm run test:credentials` | Check hidden input, permissions and overwrite protection with disposable test values. |
 | `npm run test:twelve` | Exercise the provider adapter with controlled local inputs. |
 | `npm test` | Run all of the above, including the build, without using an API key. |
+| `npm run test:site` | Build the hosted replay and test its controls and recovery in Chromium at desktop and phone widths. |
 | `npm run test:live` | Require a real closed-second snapshot and a later advancing WebSocket update within 160 seconds. Uses the key and skips REST. |
 | `npm run test:live-browser` | Measure cold and warm history, first quotes and live closes in Chromium, then require a further live advance in both tabs. Uses the key and writes [local results](evidence/history/README.md). |
 
