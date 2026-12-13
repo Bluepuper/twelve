@@ -37,11 +37,11 @@ async function setup(t, phone = false) {
   const pending = []
   const server = await startServer({
     port: 0, apiKey: 'offline-history-fixture', now: () => now,
-    fetchHistory(url) {
+    fetchHistory(url, { signal }) {
       upstream.push(new URL(url))
       if (upstream.length === 1) return providerPage(now)
       const page = Promise.withResolvers()
-      pending.push(page)
+      pending.push({ ...page, signal })
       return page.promise
     },
     openSocket() {
@@ -73,7 +73,7 @@ async function setup(t, phone = false) {
   page.on('pageerror', error => errors.push(error.message))
   const requests = []
   page.on('request', request => { if (isHistory(request)) requests.push(new URL(request.url())) })
-  await page.goto(server.origin + '/demo/#twelve')
+  await page.goto(server.origin + '/demo/')
   await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
   const canvas = page.locator('.wc-main')
   const chart = page.locator('.wc-chart')
@@ -193,23 +193,21 @@ test('desktop pans through two older days and stops fetching after an empty page
   await assertLayout(page)
 })
 
-test('phone swipes into older history and switching to replay leaves a pending page behind', { timeout: 25_000 }, async t => {
-  const { page, chart, requests, upstream, activate, pageUp, approachEdge, apply } = await setup(t, true)
+test('phone swipes into older history and leaving the page cancels a pending request', { timeout: 25_000 }, async t => {
+  const { page, chart, requests, upstream, approachEdge, apply } = await setup(t, true)
   const first = now - day
   await apply(await approachEdge(first, 20), first)
   await assertLayout(page)
 
   const second = now - 2 * day
   const pending = await approachEdge(second, 19)
-  await activate('Synthetic replay')
-  await chart.and(page.locator('[data-status="live"]')).waitFor()
-  pending.resolve(providerPage(second))
-  await pageUp(24)
   assert.equal(await chart.getAttribute('data-following'), 'false')
-  assert.equal(await chart.getAttribute('data-timeframe-ms'), String(minute))
-  const replayOpen = Number((await reading(page))[0])
-  assert.ok(replayOpen > 0 && replayOpen < 1_000, 'expected prices from the replay fixture')
+  assert.equal(await chart.getAttribute('data-timeframe-ms'), String(timeframe))
+  await page.goto('about:blank')
+  const deadline = Date.now() + 2000
+  while (!pending.signal.aborted && Date.now() < deadline) await delay(10)
+  assert.ok(pending.signal.aborted, 'the abandoned provider page should be canceled')
+  pending.resolve(providerPage(second))
   assert.equal(requests.length, 2)
   assert.equal(upstream.length, 3)
-  await assertLayout(page)
 })

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { init } from 'which-came-first'
 import { ChartState, priceRange, priceStep, priceY, timeX, xTime, yPrice } from '../../dist/core/index.js'
-import { FOCUS, MINUTE, minute, SECOND, SERIES, TIE } from '../../fixtures/minutes.mjs'
-import { createReplay } from '../../server/replay.mjs'
+import { FOCUS, MINUTE, minute, SECOND, SERIES, TIE } from '../fixtures/minutes.mjs'
+import { createReplay } from '../fixtures/history.mjs'
 
 const end = FOCUS + MINUTE
 const day = 86_400_000

@@ -9,7 +9,7 @@
   <link href="./demo.css" rel="stylesheet">
   <script type="module" src="./hosted.js"></script>
 </head>
-<body class="hosted">
+<body>
   <header class="masthead">
     <div class="frame">
       <div class="brand">
@@ -32,25 +32,18 @@
   </header>
   <main class="stage frame">
     <section id="market" aria-label="Twelve Data quote stream">
-      <div class="ticker">
-        <div class="quote">
-          <div class="caption">
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="12" fill="#f39923"/>
-              <g transform="rotate(14 12 12)" stroke="white" stroke-width="1.9">
-                <path d="M10.5 4v3m3-3v3m-3 10v3m3-3v3M7.2 7H13c4.8 0 4.5 4.7-.3 4.7h-3M7.2 17h6c5.7 0 5.6-5.3-.5-5.3M9.5 7v10"/>
-              </g>
-            </svg>
-            <strong>BTC/USD</strong><span>Last quote</span>
-          </div>
-          <strong id="quote-price">—</strong>
-          <time id="quote-time" title="Provider timestamp">Awaiting a price</time>
+      <div class="quote">
+        <div class="caption">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="12" fill="#f39923"/>
+            <g transform="rotate(14 12 12)" stroke="white" stroke-width="1.9">
+              <path d="M10.5 4v3m3-3v3m-3 10v3m3-3v3M7.2 7H13c4.8 0 4.5 4.7-.3 4.7h-3M7.2 17h6c5.7 0 5.6-5.3-.5-5.3M9.5 7v10"/>
+            </g>
+          </svg>
+          <strong>BTC/USD</strong><span>Last quote</span>
         </div>
-        <div class="activity" id="activity" hidden>
-          <div class="caption"><span>Arrivals in this tab</span><strong id="quote-count"></strong></div>
-          <canvas id="quote-strip" role="img" aria-label="Waiting for quotes"></canvas>
-          <div class="endpoints" aria-hidden="true"><span>−60s</span><span>Latest arrival</span></div>
-        </div>
+        <strong id="quote-price">—</strong>
+        <time id="quote-time" title="Provider timestamp">Awaiting a price</time>
       </div>
       <div class="market-info">
         <span class="coverage">
@@ -65,7 +58,7 @@
     <div id="chart"></div>
     <footer class="guide" id="guide" hidden>
       <div class="gestures">
-        <span>Drag to pan</span><span>Scroll or pinch to zoom</span><span>Select a candle or gap to inspect</span>
+        <span>Drag to pan</span><span>Scroll or pinch to zoom</span>
       </div>
       <span id="resolution">Prices round to cents. Counts reflect quotes received. Trade volume is unavailable.</span>
     </footer>

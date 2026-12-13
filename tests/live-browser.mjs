@@ -62,7 +62,7 @@ async function viewer(browser, origin, apiKey, name) {
       if (['error', 'history-error', 'stream-down'].includes(type)) stats.errors++
     })
   })
-  await page.goto(origin + '/demo/#twelve')
+  await page.goto(origin + '/demo/')
   const canvas = page.locator('.wc-main')
   await page.waitForFunction(() => performance.getEntriesByName('candles').length, null, { timeout: 15_000 })
   const original = await canvas.elementHandle()

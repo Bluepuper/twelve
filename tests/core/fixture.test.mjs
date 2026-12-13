@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createReplay } from '../fixtures/history.mjs'
 import { ChartState } from '../../dist/core/index.js'
-import { correction, FOCUS, MINUTE, minute, SECOND, SERIES, TIE } from '../../fixtures/minutes.mjs'
+import { correction, FOCUS, MINUTE, minute, SECOND, SERIES, TIE } from '../fixtures/minutes.mjs'
 
 const cursor = { symbol: SERIES.symbol, epoch: 'a', seq: 41, closedBeforeMs: FOCUS + MINUTE }
 const hit = (second, firstProven = true) => ({ observedMs: FOCUS + second * SECOND, firstProven })
@@ -132,4 +133,25 @@ test('15m resolves adjacent hits, a one-second revision and a gap across all 900
   input.push({ ...reference, seq: 43, slot: { startMs: slots[445].startMs, missing: true } })
   assert.equal(state.detail.now.inspection.reason, 'missing-coverage')
   assert.equal(state.detail.now.slots.length, 900)
+})
+
+test('deterministic sessions, bounded day and duplicate revisions', () => {
+  const fromMs = FOCUS + MINUTE - 86_400_000
+  const replay = createReplay({ fromMs })
+  const one = replay.advance()
+  const two = createReplay({ fromMs }).advance()
+  assert.deepEqual(one, two)
+  assert.equal(one.slot.startMs, FOCUS + MINUTE)
+  assert.equal(one.closedBeforeMs, one.slot.startMs + SECOND)
+  const revision = replay.revise()
+  assert.deepEqual(revision.slot, correction())
+  replay.advance()
+  assert.deepEqual(replay.revise(), revision)
+  revision.slot.low = -1
+  const history = replay.snapshot()
+  assert.equal(history.slots.length, 86_400)
+  assert.equal(history.fromMs, fromMs + SECOND * 2)
+  assert.equal(history.seq, 3)
+  assert.equal(history.slots.find(slot => slot.startMs === FOCUS + 6000).low, 98.90)
+  assert.equal(history.slots.find(slot => slot.startMs === TIE + 12000).low, 99)
 })

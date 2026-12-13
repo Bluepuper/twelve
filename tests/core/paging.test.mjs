@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ChartState } from '../../dist/core/index.js'
-import { MINUTE, SERIES } from '../../fixtures/minutes.mjs'
+import { MINUTE, SERIES } from '../fixtures/minutes.mjs'
 
 const DAY = 1440 * MINUTE
 const origin = Date.UTC(2025, 4, 10, 10, 43)

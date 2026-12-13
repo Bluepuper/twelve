@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { FOCUS, MINUTE, SECOND, TIE } from '../../fixtures/minutes.mjs'
+import { FOCUS, MINUTE, SECOND, TIE } from '../fixtures/minutes.mjs'
 
 const read = handle => handle.evaluate(api => api.read())
 const ink = handle => handle.evaluate(api => api.ink())
@@ -20,7 +20,7 @@ const expectedBar = ['100.00', '101.40', '98.60', '100.30', '60']
 async function screenshot(page, name) {
   // Let the browser's transient native tap highlight fade before capture.
   await page.waitForTimeout(350)
-  await page.screenshot({ path: 'evidence/features/browser/' + name + '.png', fullPage: true })
+  await page.screenshot({ path: 'test-results/browser/' + name + '.png', fullPage: true })
 }
 
 async function fixture(page, kind = 'minute') {

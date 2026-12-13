@@ -23,7 +23,7 @@ async function until(predicate) {
 // and history transport are replaced. Never read local credentials or contact a provider.
 async function setup(t, { configured = true, phone = false, path = '/demo/', clock = false,
   fetchHistory = async () => new Response(null, { status: 503 }), now = () => historyTime,
-  historyTimeoutMs, historyIdleMs } = {}) {
+  historyTimeoutMs, historyIdleMs, beforeOpen } = {}) {
   const subscriptions = []
   const historyRequests = []
   const server = await startServer({
@@ -77,6 +77,7 @@ async function setup(t, { configured = true, phone = false, path = '/demo/', clo
       })
     })
     if (clock) await page.clock.install()
+    await beforeOpen?.(page)
     await page.goto(server.origin + pathname)
     return page
   }
@@ -101,7 +102,7 @@ const historyResponse = values => Response.json({
 
 test('closed REST candles paint before any quote and stay interactive until provider time advances', { timeout }, async t => {
   const { page, next, historyRequests, connections, frameTypes } = await setup(t, {
-    path: '/demo/#twelve', clock: true,
+    clock: true,
     fetchHistory: async () => historyResponse([
       historyBar(-1, 100006, 100010, 100003, 100004),
       historyBar(-2, 100000, 100007, 99998, 100005),
@@ -150,27 +151,12 @@ test('closed REST candles paint before any quote and stay interactive until prov
   assert.equal(frameTypes.filter(type => type === 'snapshot').length, 1)
 })
 
-async function sameSource(page, connections, source) {
-  const total = connections.length
-  const pinned = await page.locator('.wc-chart[data-pinned=true]').elementHandle()
-  await page.locator('#' + source).click()
-  await page.evaluate(async hash => {
-    if (location.hash === '#' + hash) return
-    await new Promise(resolve => {
-      window.addEventListener('hashchange', resolve, { once: true })
-      location.hash = hash
-    })
-  }, source)
-  await paint(page)
-  assert.ok(await pinned.evaluate(node => node.isConnected && node.dataset.pinned === 'true'))
-  assert.equal(connections.length, total)
-}
-
 test('historical prices support touch, keyboard navigation and timeframe changes on a narrow screen', { timeout }, async t => {
   const values = Array.from({ length: 90 }, (_, i) => i + 1).filter(i => i !== 2 && i !== 5)
     .map(i => historyBar(-i, 100000 - i, 100002 - i, 99999 - i, 100000.5 - i))
   const { page, next, historyRequests, frameTypes } = await setup(t, {
-    path: '/demo/#twelve', phone: true, fetchHistory: async () => historyResponse(values),
+    phone: true,
+    fetchHistory: async url => historyResponse(new URL(url).searchParams.has('end_date') ? [] : values),
   })
   const upstream = await next()
   const canvas = page.locator('.wc-main')
@@ -230,6 +216,11 @@ test('historical prices support touch, keyboard navigation and timeframe changes
   await paint(page)
   const pannedTime = await page.locator('.wc-time').innerText()
   assert.ok(pannedTime < '10:39 UTC')
+  // Backward navigation requests the page before the earliest loaded minute.
+  const requests = () => historyRequests.map(url => url.searchParams.get('end_date'))
+  await until(() => historyRequests.length >= 2)
+  const requestedPages = [null, values.at(-1).datetime]
+  assert.deepEqual(requests(), requestedPages)
 
   // The first live snapshot must preserve the position of candles already in view.
   const panned = await renderedCandles(canvas)
@@ -244,7 +235,7 @@ test('historical prices support touch, keyboard navigation and timeframe changes
 
   await canvas.press('End')
   await page.locator('.wc-chart[data-following=true]').waitFor()
-  // Neither timeframe change should request the same minute data again.
+  // Neither timeframe change should request any additional minute data.
   for (const [frame, bar] of [
     ['5m', ['99999.00', '100001.00', '99998.00', '100000.00', '–']],
     ['15m', ['99988.00', '100001.00', '99987.00', '100000.00', '–']],
@@ -255,7 +246,7 @@ test('historical prices support touch, keyboard navigation and timeframe changes
     assert.deepEqual(await reading(page), bar)
     await assertLayout(page)
   }
-  assert.equal(historyRequests.length, 1)
+  assert.deepEqual(requests(), requestedPages)
   assert.equal(frameTypes.filter(type => type === 'minutes').length, 1)
 })
 
@@ -272,10 +263,12 @@ test('only changed digits roll with the quote, including 9 to 0 and back', { tim
       }
     }).observe(el, { childList: true, subtree: true })
   })
-  let count = 0
+  let second = 5
   async function quote(value, expected) {
-    socket.quote(5, value)
-    await page.getByText(++count + ' received', { exact: true }).waitFor()
+    const stamp = new Date((minute + second) * 1000).toISOString()
+    socket.quote(second++, value)
+    // The provider time still changes when the rounded price is unchanged.
+    await page.locator(`#quote-time[datetime="${stamp}"]`).waitFor()
     assert.equal(await price.innerText(), expected)
     return price.evaluate(el => el.getAnimations({ subtree: true }).map(roll => {
       const { delay, duration } = roll.effect.getTiming()
@@ -324,7 +317,7 @@ test('waiting, history, preview and observed prices keep the plot and guide in p
   assert.deepEqual(await positions(), initial)
   socket.accept()
   for (let i = 0; i < 60; i++) socket.quote(0, 100000 + i / 100)
-  await page.getByText('60 received', { exact: true }).waitFor()
+  await page.locator('#quote-price').filter({ hasText: /^\$100,000\.59$/ }).waitFor()
   assert.deepEqual(await positions(), initial)
   socket.quote(60, 100001)
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
@@ -334,11 +327,11 @@ test('waiting, history, preview and observed prices keep the plot and guide in p
 test('a live-first pin survives late overlapping history shared by cold and warm viewers', { timeout }, async t => {
   const fetch = Promise.withResolvers()
   const { page, open, next, connections, subscriptions, historyRequests, frameTypes } = await setup(t, {
-    path: '/demo/#twelve', now: () => historyTime + minuteMs + 2000, fetchHistory: () => fetch.promise,
+    now: () => historyTime + minuteMs + 2000, fetchHistory: () => fetch.promise,
   })
   const upstream = await next()
   await until(() => historyRequests.length === 1)
-  const second = await open('/demo/#twelve')
+  const second = await open('/demo/')
   await until(() => connections.length === 2)
   upstream.accept()
   upstream.quote(5, 100000)
@@ -376,7 +369,7 @@ test('a live-first pin survives late overlapping history shared by cold and warm
 
 test('warm reload keeps published candle boundaries when the relay restores sparse quotes', { timeout }, async t => {
   const { page, next, historyRequests, frameTypes } = await setup(t, {
-    path: '/demo/#twelve', now: () => historyTime + 2 * minuteMs,
+    now: () => historyTime + 2 * minuteMs,
     fetchHistory: async () => historyResponse([
       historyBar(0, 100000, 100010, 100000, 100006),
       historyBar(1, 100006, 100007, 100001, 100002),
@@ -426,7 +419,6 @@ test('reconnect displays stale cached candles immediately and keeps history if s
   let fetches = 0
   const refresh = Promise.withResolvers()
   const { page, next, historyRequests, frameTypes } = await setup(t, {
-    path: '/demo/#twelve',
     now: () => now,
     fetchHistory: async () => ++fetches === 1
       ? historyResponse([historyBar(-1, 100005, 100007, 100000, 100001)])
@@ -465,7 +457,7 @@ for (const [failure, fetchHistory] of [
 ]) {
   test(failure + ' leaves the quote stream usable and reports history failure', { timeout }, async t => {
     const { page, next, frameTypes, historyRequests, connections } = await setup(t, {
-      path: '/demo/#twelve', fetchHistory, historyTimeoutMs: 250,
+      fetchHistory, historyTimeoutMs: 250,
     })
     const upstream = await next()
     await page.locator('#market-notice').filter({ hasText: 'History unavailable' }).waitFor()
@@ -481,10 +473,10 @@ for (const [failure, fetchHistory] of [
   })
 }
 
-test('switching to replay and closing the last viewer cancel in-flight history', { timeout }, async t => {
+test('disconnecting and closing the last viewer cancel in-flight history', { timeout }, async t => {
   const requests = []
   const { page, next, historyRequests, frameTypes } = await setup(t, {
-    path: '/demo/#twelve', historyIdleMs: 10,
+    historyIdleMs: 10,
     fetchHistory(url, { signal }) {
       const fetch = Promise.withResolvers()
       requests.push({ ...fetch, signal })
@@ -493,14 +485,14 @@ test('switching to replay and closing the last viewer cancel in-flight history',
   })
   const first = await next()
   await until(() => requests.length === 1)
-  await button(page, 'Synthetic replay').click()
-  await page.locator('.wc-chart[data-status=live]').waitFor()
+  await button(page, 'Disconnect').click()
+  await page.locator('#connection').filter({ hasText: /^Offline$/ }).waitFor()
   await until(() => first.closed && requests[0].signal.aborted)
   requests[0].resolve(historyResponse([historyBar(-1, 10, 13, 9, 12)]))
   await paint(page)
-  assert.equal(await page.locator('.wc-symbol').innerText(), 'DEMO')
+  assert.equal((await renderedCandles(page.locator('.wc-main'))).length, 0)
   assert.equal(frameTypes.includes('minutes'), false)
-  await button(page, 'Twelve Data').click()
+  await button(page, 'Reconnect').click()
   const second = await next(1)
   await until(() => requests.length === 2)
   await page.close()
@@ -510,38 +502,39 @@ test('switching to replay and closing the last viewer cancel in-flight history',
   assert.equal(frameTypes.includes('minutes'), false)
 })
 
-test('default offline replay keeps its pin on reselect and exposes terminal-only setup', { timeout }, async t => {
-  const { page, subscriptions, connections, historyRequests } = await setup(t, { configured: false, phone: true })
-  await page.locator('#replay[aria-pressed=true]').waitFor()
-  await button(page, 'Pin').tap()
-  await sameSource(page, connections, 'replay')
-  await button(page, 'Twelve Data').tap()
+test('an unconfigured server only exposes terminal setup, even with a legacy hash', { timeout }, async t => {
+  const { page, subscriptions, connections, historyRequests } = await setup(t, { configured: false, phone: true, path: '/demo/#replay' })
+  const status = page.locator('#connection').filter({ hasText: /^Setup needed$/ })
+  await status.waitFor()
   await page.locator('#setup').waitFor()
   assert.match(await page.locator('#setup').innerText(), /npm run setup:key/)
-  assert.equal(await page.locator('input, .wc-chart').count(), 0)
+  assert.match(await page.locator('#setup-message').innerText(), /terminal only/)
+  assert.equal(await page.locator('input, form, .wc-chart').count(), 0)
   await assertLayout(page)
+  const checked = page.waitForResponse(response => new URL(response.url()).pathname === '/config')
   await button(page, 'Check connection').tap()
-  await page.locator('#setup').waitFor()
-  assert.equal(subscriptions.length, 0)
-  assert.equal(connections.length, 1)
-  await page.goBack()
-  await page.locator('.wc-chart[data-status=live][data-pinned=false]').waitFor()
-  assert.equal(connections.length, 2)
-  assert.equal(historyRequests.length, 0)
+  assert.deepEqual(await (await checked).json(), { twelveData: false })
+  await status.waitFor()
+  assert.ok(await page.locator('#setup').isVisible())
+  assert.equal(await page.locator('.wc-chart, #replay, #scenario').count(), 0)
+  assert.deepEqual(connections, [])
+  assert.deepEqual(subscriptions, [])
+  assert.deepEqual(historyRequests, [])
 })
 
-test('configured source renders preview, closed quotes, gaps and corrections without mixing replay', { timeout }, async t => {
+test('live preview, closed quotes, gaps and corrections survive a legacy hash and reconnect', { timeout }, async t => {
   const { page, connections, next } = await setup(t)
   const upstream = await next()
-  await page.locator('#twelve[aria-pressed=true]').waitFor()
-  assert.ok(await page.locator('#scenario').isHidden())
-  assert.ok(await page.locator('#reset').isHidden())
+  await page.locator('#market').waitFor()
+  assert.equal(await page.locator('#twelve, #replay, #scenario, #reset').count(), 0)
   assert.equal(new URL(connections[0]).pathname, '/twelve')
   upstream.accept()
   upstream.quote(0, 100000)
   upstream.quote(0, 100000.501)
   await page.getByText('$100,000.50', { exact: true }).waitFor()
-  await page.getByText('2 received', { exact: true }).waitFor()
+  assert.equal(await page.locator('#quote-time').getAttribute('datetime'), '2025-05-01T10:42:00.000Z')
+  assert.equal(await page.locator('#quote-count, #quote-strip').count(), 0)
+  assert.equal(await page.getByText('Arrivals in this tab', { exact: true }).count(), 0)
   await page.locator('.wc-chart[data-status=loading]').waitFor()
   assert.ok(await page.locator('.wc-reading').isHidden())
   upstream.quote(1, 100000.3)
@@ -559,7 +552,16 @@ test('configured source renders preview, closed quotes, gaps and corrections wit
   assert.deepEqual(await page.locator('.wc-gap').allTextContents(), ['Gap 10:42:04', 'Gap 10:42:06–10:42:59'])
   assert.match(await page.locator('.wc-reason').innerText(), /coverage is unverified/)
   await button(page, 'Pin').click()
-  await sameSource(page, connections, 'twelve')
+  const pinned = await page.locator('.wc-chart[data-pinned=true]').elementHandle()
+  await page.evaluate(() => new Promise(resolve => {
+    window.addEventListener('hashchange', resolve, { once: true })
+    location.hash = '#replay'
+  }))
+  await paint(page)
+  assert.ok(await pinned.evaluate(node => node.isConnected && node.dataset.pinned === 'true'))
+  assert.ok(await page.locator('#market').isVisible())
+  assert.equal(await page.locator('.wc-symbol').innerText(), 'BTC/USD')
+  assert.equal(connections.length, 1)
   await assertLayout(page)
   await button(page, 'Disconnect').click()
   await until(() => upstream.closed)
@@ -572,6 +574,7 @@ test('configured source renders preview, closed quotes, gaps and corrections wit
   resumed.quote(1, 99996)
   await page.getByText('Lower seen first', { exact: true }).waitFor()
   assert.equal(await page.locator('#quote-price').innerText(), '$100,001.00')
+  assert.equal(await page.locator('#quote-time').getAttribute('datetime'), '2025-05-01T10:43:01.000Z')
   assert.match(await page.locator('.wc-changes-summary').innerText(), /quote count changed/)
   await page.locator('.wc-change').click()
   await page.locator('.wc-extra').filter({ hasText: 'Quotes 1 → 2' }).waitFor()
@@ -584,23 +587,10 @@ test('configured source renders preview, closed quotes, gaps and corrections wit
   await page.setViewportSize(narrow.viewport)
   await paint(page)
   await assertLayout(page)
-  await button(page, 'Synthetic replay').click()
-  await until(() => resumed.closed)
-  await page.locator('.wc-chart[data-status=live][data-pinned=false]').waitFor()
-  await page.locator('#pin-change').waitFor()
-  assert.equal(await page.locator('.wc-chart').count(), 1)
-  assert.equal(await page.locator('.wc-symbol').innerText(), 'DEMO')
-  assert.equal(await page.locator('#quote-price').textContent(), '')
-  assert.equal(await page.locator('.wc-answer').innerText(), 'Upper first')
-  assert.ok(await page.locator('#market').isHidden())
 })
 
-test('direct replay never subscribes, rejection requires Retry, changing modes cancels backoff', { timeout }, async t => {
-  const { page, subscriptions, next, historyRequests } = await setup(t, { path: '/demo/#replay', phone: true })
-  await page.locator('.wc-chart[data-status=live]').waitFor()
-  assert.equal(subscriptions.length, 0)
-  assert.equal(historyRequests.length, 0)
-  await button(page, 'Twelve Data').tap()
+test('rejection requires Retry and Disconnect cancels backoff', { timeout }, async t => {
+  const { page, subscriptions, next } = await setup(t, { phone: true })
   const first = await next()
   first.emit({ event: 'subscribe-status', status: 'error', message: key })
   await page.locator('#market-notice').filter({ hasText: 'Subscription declined' }).waitFor()
@@ -620,8 +610,8 @@ test('direct replay never subscribes, rejection requires Retry, changing modes c
   await assertLayout(page)
   second.onerror()
   await page.getByText('Reconnecting', { exact: true }).waitFor()
-  await button(page, 'Synthetic replay').tap()
-  await page.locator('.wc-chart[data-status=live]').waitFor()
+  await button(page, 'Disconnect').tap()
+  await page.locator('#connection').filter({ hasText: /^Offline$/ }).waitFor()
   await delay(850)
   assert.equal(subscriptions.length, 2)
 })
@@ -631,13 +621,16 @@ test('sixty seconds of local arrival time cannot advance a repeated provider tim
   const peer = await next()
   peer.accept()
   peer.quote(5, 100000)
-  await page.getByText('1 received', { exact: true }).waitFor()
+  await page.locator('#quote-price').filter({ hasText: /^\$100,000\.00$/ }).waitFor()
+  const time = page.locator('#quote-time')
+  const stamp = await time.getAttribute('datetime')
+  assert.equal(stamp, '2025-05-01T10:42:05.000Z')
   await page.clock.fastForward(61_000)
   peer.quote(5, 100001)
-  await page.getByText('$100,001.00', { exact: true }).waitFor()
+  await page.locator('#quote-price').filter({ hasText: /^\$100,001\.00$/ }).waitFor()
   await paint(page)
-  assert.equal(await page.locator('#quote-count').innerText(), '1 received')
-  assert.match(await page.locator('#quote-time').innerText(), /10:42:05 UTC/)
+  assert.equal(await time.getAttribute('datetime'), stamp)
+  assert.match(await time.innerText(), /10:42:05 UTC/)
   assert.match(await page.locator('#market-notice').innerText(), /later provider timestamp/)
   assert.equal(await page.locator('.wc-chart').getAttribute('data-status'), 'loading')
   assert.ok(await page.locator('.wc-reading').isHidden())
@@ -652,21 +645,24 @@ test('sixty seconds of local arrival time cannot advance a repeated provider tim
 })
 
 test('a shortened history leaves the pin stale until Start fresh explicitly discards it', { timeout }, async t => {
-  const { page, subscriptions } = await setup(t, { path: '/demo/#replay', phone: true })
   const start = minute * 1000
   const slots = Array.from({ length: 60 }, (_, i) => ({
     startMs: start + i * 1000, open: 100, high: 100, low: 100, close: 100, volume: 1,
   }))
   let initial = true
-  await page.routeWebSocket(/\/twelve$/, ws => {
-    const history = initial ? slots : slots.slice(-2)
-    ws.send(JSON.stringify({ type: 'snapshot', data: {
-      symbol: 'BTC/USD', epoch: initial ? 'original' : 'restarted', seq: history.length,
-      fromMs: history[0].startMs, closedBeforeMs: start + 60_000, slots: history,
-    } }))
-    initial = false
+  const { page, subscriptions } = await setup(t, {
+    phone: true,
+    async beforeOpen(page) {
+      await page.routeWebSocket(/\/twelve$/, ws => {
+        const history = initial ? slots : slots.slice(-2)
+        ws.send(JSON.stringify({ type: 'snapshot', data: {
+          symbol: 'BTC/USD', epoch: initial ? 'original' : 'restarted', seq: history.length,
+          fromMs: history[0].startMs, closedBeforeMs: start + 60_000, slots: history,
+        } }))
+        initial = false
+      })
+    },
   })
-  await button(page, 'Twelve Data').tap()
   await page.locator('.wc-chart[data-status=unverified]').waitFor()
   const chart = page.locator('.wc-main')
   await chart.press('ArrowLeft')

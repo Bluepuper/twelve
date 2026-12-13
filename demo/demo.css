@@ -21,13 +21,12 @@ body { margin: 0; }
 }
 .masthead .frame {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 1fr auto;
   gap: 16px;
   align-items: center;
   min-height: clamp(66px, 8.8vh, 86px);
 }
-.hosted .masthead .frame { grid-template-columns: 1fr auto; }
-.brand, .transport, .sources, .scenario, .jump, .minutes, .guide, .gestures, .caption, .coverage {
+.brand, .transport, .guide, .gestures, .caption, .coverage {
   display: flex;
   align-items: center;
 }
@@ -52,24 +51,15 @@ h1 strong { font-weight: 650; }
   cursor: pointer;
   transition: background-color .12s, color .12s, border-color .12s;
 }
-:is(.masthead, .stage > section) button:hover:enabled { background: #edf3ff; border-color: #c8d7f7; color: #174ec8; }
+:is(.masthead, .stage > section) button:hover { background: #edf3ff; border-color: #c8d7f7; color: #174ec8; }
 :is(.masthead, .stage > section) button:focus-visible { outline: 2px solid #2861d8; outline-offset: 2px; }
-:is(.masthead, .stage > section) button:disabled { color: #778399; cursor: default; }
-.sources, .minutes { gap: 2px; padding: 4px; border-radius: 100px; background: #f0f3f8; }
-.masthead .sources button, .scenario .minutes button { background: transparent; border: 0; color: #536076; }
-.sources button { scroll-margin-top: 10rem; min-height: 34px; padding-inline: 17px; }
-.masthead .sources button:hover:enabled { background: #e8edf6; }
-.masthead .sources button.source, .masthead .sources button.source:hover {
-  color: #1858db;
-  background: white;
-  box-shadow: 0 1px 5px #0f27531a, 0 0 0 1px #14367409;
-}
-#setup-label { color: var(--muted); font-size: 11px; font-weight: 500; }
 .transport { justify-content: end; flex-wrap: wrap; gap: 6px 12px; }
 #connection {
   display: inline-flex;
   align-items: center;
   gap: 9px;
+  min-width: 7.5em;
+  justify-content: end;
   color: #875209;
   font-size: 13px;
   font-weight: 600;
@@ -83,45 +73,23 @@ h1 strong { font-weight: 650; }
   background: #dc8f23;
   box-shadow: 0 0 0 4px #fff5e5;
 }
-#connection:is([data-state=live], [data-state=unverified]) { color: #08745a; }
-#connection:is([data-state=live], [data-state=unverified])::before { background: #0aad80; box-shadow: 0 0 0 4px #e5f9f2; }
+#connection[data-state=unverified] { color: #08745a; }
+#connection[data-state=unverified]::before { background: #0aad80; box-shadow: 0 0 0 4px #e5f9f2; }
 #connection[data-state=stale] { color: #b33d42; }
 #connection[data-state=stale]::before { background: #e04c55; box-shadow: 0 0 0 4px #ffeded; }
-/* Keep the button on the same row as Connecting becomes Receiving or Streaming. */
-.sources:has(#twelve[aria-pressed=true]) + .transport #connection { min-width: 6.6em; justify-content: end; }
 #reconnect, #fresh, #retry { color: #1858db; border-color: #c9d8f9; }
-.scenario { gap: 10px; margin-block: var(--space); }
-#measure-example { color: var(--blue); border-color: #c9d8f9; }
-.jump { gap: 10px; color: var(--muted); font-size: 12px; font-weight: 600; }
-.minutes { background: #e9eef6; padding: 3px; }
-.scenario .minutes button { min-height: 32px; padding: 0 16px; font-size: 14px; }
-.scenario .minutes button[aria-pressed=true] {
-  position: relative;
-  background: white;
-  color: #1858db;
-  box-shadow: 0 1px 4px #102e5a1e;
-}
-.scenario .minutes button:disabled:not([aria-pressed=true]) { color: #7d889b; }
-.instructions { flex: 1; padding-left: 19px; margin-left: 10px; border-left: 1px solid #d5dce8; color: #4e5c71; }
-#notice:not(:empty) + #hint { display: none; }
-#reset { background: transparent; border-color: transparent; }
-#reset:hover { background: #e9eef6; }
-#revise, #check { color: white; background: var(--blue); border-color: transparent; font-weight: 600; min-height: 38px; padding: 0 18px; }
-#revise[aria-disabled=false]:hover, #check:hover { background: #154fc9; }
-#revise[aria-disabled=true] { color: #65738a; background: #e8edf5; cursor: default; border-color: transparent; }
-#revise.applied { color: #2653ab; background: #e6eeff; }
-#revise:not(.applied) .check, #revise.applied .edit { display: none; }
+#check { color: white; background: var(--blue); border-color: transparent; font-weight: 600; min-height: 38px; padding: 0 18px; }
+#check:hover { background: #154fc9; }
 
 #market {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
-  gap: clamp(30px, 4.5vw, 72px);
+  gap: clamp(18px, 3vw, 40px);
   margin-block: var(--space);
   color: var(--muted);
 }
-.ticker { display: flex; align-items: center; gap: clamp(28px, 5vw, 80px); }
-.quote { flex-shrink: 0; display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.quote { display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
 .caption { gap: 7px; font-size: 13px; }
 .caption strong { font-weight: 650; color: var(--ink); }
 .quote .caption span { margin-left: 2px; }
@@ -158,27 +126,10 @@ h1 strong { font-weight: 650; }
 .quote-digit-reel { display: inline-block; vertical-align: top; white-space: pre; }
 .quote-digit-reel::before { content: attr(data-digits); }
 #quote-time { font-size: 12px; }
-.activity { flex: 1; min-width: 0; }
-.activity .caption { justify-content: space-between; font-weight: 600; color: #333c4d; }
-#quote-count { min-width: 6.4em; text-align: right; color: #1858db; font-variant-numeric: tabular-nums; }
-#quote-strip { display: block; width: 100%; height: 32px; margin: 4px 0; }
-.endpoints { display: flex; justify-content: space-between; font-size: 11px; }
-.market-info { display: grid; gap: 4px; padding-left: clamp(26px, 3.3vw, 56px); border-left: 1px solid #d9e0eb; }
+.market-info { display: grid; gap: 4px; padding-inline-start: clamp(18px, 3vw, 40px); border-inline-start: 1px solid #d9e0eb; }
 .coverage { gap: 6px; color: #935908; font-weight: 650; font-size: 13px; }
 #market-notice { max-width: 52ch; font-size: 13px; text-wrap: pretty; }
 
-#pin-change {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 12px;
-  padding: 4px 14px;
-  font-size: 13px;
-  color: #744611;
-  border-radius: 10px;
-  background: #fff1d7;
-}
-#pin-change button { background: none; border: none; text-decoration: underline; color: inherit; }
 #setup {
   display: grid;
   grid-template-columns: 1fr 1.25fr;
@@ -204,90 +155,48 @@ h1 strong { font-weight: 650; }
 .gestures { flex-wrap: wrap; gap: 3px 11px; }
 .gestures span { display: inline-flex; align-items: center; gap: 11px; }
 .gestures span + span::before { content: ""; width: 3px; height: 3px; border-radius: 100%; background: #a2aec1; }
-#market:not([hidden]) ~ .guide .gestures span:last-child { display: none; }
 #resolution { text-align: right; }
 
 @media (max-width: 1000px) {
-  .masthead .frame { grid-template-columns: auto 1fr auto; gap: 12px; }
+  .masthead .frame { gap: 12px; }
   .brand { gap: 8px; }
   .brand svg { width: 30px; }
   h1 { font-size: 22px; }
-  .sources { justify-self: center; }
-  .masthead .sources button, .masthead .transport button { padding-inline: 11px; }
-  #market { gap: 22px; grid-template-columns: 1.3fr 1fr; }
-  .market-info { padding-left: 22px; }
-  .ticker { gap: 20px; }
-  .instructions { font-size: 13px; padding-left: 13px; margin-left: 3px; }
+  .masthead .transport button { padding-inline: 11px; }
   .guide { align-items: start; }
 }
 @media (max-width: 840px) {
-  .masthead .frame { grid-template-columns: 1fr auto; gap: 10px; padding-block: 12px; }
-  .sources { grid-row: 2; grid-column: 1 / -1; }
-  .transport { grid-row: 1; grid-column: 2; }
-  .scenario { gap: 10px; flex-wrap: wrap; }
-  .instructions { order: 3; flex-basis: 100%; margin: 0; padding: 0; border-left: 0; }
-  .instructions:has(#notice:empty):has(#hint:empty) { display: none; }
-  #reset { margin-left: auto; }
-  #market, #setup { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  #market { gap: 12px; }
-  .market-info { display: block; border: none; padding: 0; font-size: 13px; min-height: 3em; }
-  .coverage { display: inline-flex; vertical-align: text-bottom; margin-right: 6px; }
-  .ticker { gap: clamp(15px, 6vw, 42px); }
-  #setup { margin-top: 24px; }
+  .masthead .frame { gap: 10px; padding-block: 12px; }
+  #setup { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 24px; }
   .guide { display: grid; gap: 5px; }
   #resolution { text-align: left; }
 }
 @media (max-width: 560px) {
   :root { --gutter: 14px; }
-  .masthead .frame { gap: 8px; }
+  .masthead .frame { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
   .brand { gap: 6px; }
   .brand svg { width: 26px; height: 28px; }
   h1 { font-size: clamp(17px, 4.85vw, 22px); }
-  .sources { justify-self: stretch; }
-  .sources button { flex: 1; min-height: 38px; }
-  #setup-label, #reset span { display: none; }
   .transport { gap: 4px 8px; }
   #connection { font-size: 12px; gap: 6px; }
   .masthead .transport button { min-height: 38px; padding-inline: 10px; font-size: 12px; }
-  .scenario { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px 4px; }
-  .jump { grid-column: 2 / 4; justify-self: center; }
-  #measure-example { gap: 5px; font-size: 12px; padding-inline: 10px; }
-  .instructions { grid-area: 2 / 1 / 3 / 3; font-size: 12px; }
-  #revise { grid-area: 2 / 3 / 3 / 5; justify-self: end; }
-  .scenario .minutes button { min-height: 34px; padding: 0 10px; font-size: 13px; }
-  .jump { gap: 6px; font-size: 11px; }
-  #reset { width: 40px; min-height: 40px; padding: 0; }
-  #revise { font-size: 13px; min-height: 40px; padding-inline: 11px; }
-  .ticker { gap: 14px; }
-  .activity .caption { flex-wrap: wrap; gap: 0 6px; }
-  #quote-count { text-align: left; }
-  .market-info { min-height: 4.5em; }
-  #quote-strip { height: 23px; }
+  #market { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .market-info { display: block; min-height: 4.5em; border: 0; padding: 0; font-size: 13px; }
+  .coverage { display: inline-flex; vertical-align: text-bottom; margin-inline-end: 6px; }
   .caption { font-size: 12px; gap: 5px; }
   #quote-price { font-size: 25px; }
-  .endpoints { font-size: 10px; }
   .gestures { gap: 0 8px; }
   .gestures span { gap: 8px; }
-  .gestures span:last-child { flex-basis: 100%; }
-  .gestures span:last-child::before { content: none; }
 }
 @media (max-width: 384px) {
   :root { --gutter: 10px; }
-  .masthead .sources button { padding-inline: 4px; gap: 5px; }
   .masthead .transport button { padding-inline: 8px; }
-  .scenario .minutes button { padding-inline: 7px; font-size: 12px; }
-  .jump { gap: 4px; }
-  #measure-example { padding-inline: 8px; }
-  #revise { font-size: 12px; padding-inline: 8px; }
-  #revise svg { display: none; }
-  #quote-time, .caption, #quote-count { font-size: 11px; }
-  .ticker { gap: 10px; }
+  #quote-time, .caption { font-size: 11px; }
   .setup-steps, .setup-heading { padding: 20px; }
   .setup-heading h2 { font-size: 24px; }
 }
 @media (pointer: coarse) {
   :is(.masthead, .stage > section) button { min-height: 40px; }
-  .scenario .minutes button { min-height: 38px; }
 }
 @media (prefers-reduced-motion: reduce) {
   :is(.masthead, .stage > section) button { transition: none; }

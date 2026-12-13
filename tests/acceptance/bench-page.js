@@ -1,6 +1,6 @@
 import { init } from '../../dist/chart.js'
-import { FOCUS, MINUTE, SERIES } from '../../fixtures/minutes.mjs'
-import { openFeed } from '../../demo/reference-feed.js'
+import { FOCUS, MINUTE, SERIES } from '../fixtures/minutes.mjs'
+import { openQuotes } from '../../demo/reference-feed.js'
 
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -15,7 +15,6 @@ function summary(values) {
 function mount(symbol, timeframeMs) {
   const host = document.querySelector('main').appendChild(document.createElement('section'))
   const series = { ...SERIES, symbol }
-  const session = crypto.randomUUID()
   const ready = Promise.withResolvers()
   let sample, latest, error, totalDraws = 0
   function fail(reason) {
@@ -45,8 +44,8 @@ function mount(symbol, timeframeMs) {
     },
   })
   const input = chart.setSeries(series)
-  const dispose = openFeed(series, {
-    session, create: true,
+  const dispose = openQuotes(series, {
+    endpoint: '/test-stream/' + symbol,
     snapshot(data) {
       if (data.slots.length !== 86_400 || !input.setHistory(data)) {
         fail('Invalid 24-hour snapshot')
@@ -105,7 +104,6 @@ function mount(symbol, timeframeMs) {
     async close() {
       chart.destroy()
       host.remove()
-      await fetch('/control/' + session + '/end', { method: 'POST' })
     },
   }
 }

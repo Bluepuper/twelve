@@ -1,18 +1,9 @@
 // The application owns transport and cancellation. No browser globals are read
 // on import, so the same adapter works against the loopback server from Node.
-export function openFeed(series, {
-  session, create = session === undefined, origin = location.origin, ...options
-}) {
-  const url = new URL('/feed/' + (session ?? crypto.randomUUID()), origin)
-  url.searchParams.set('symbol', series.symbol)
-  if (create) url.searchParams.set('create', '1')
-  return subscribe(url, options, false)
-}
-
 export const QUOTES = { symbol: 'BTC/USD', baseMs: 1000, tickSize: .01 }
 
 export function openQuotes(series, { origin = location.origin, endpoint = '/twelve', ...options }) {
-  return subscribe(new URL(endpoint, origin), options, true)
+  return subscribe(new URL(endpoint, origin), options)
 }
 
 // Older minutes are an independent, user-driven read. They never touch the
@@ -105,7 +96,7 @@ function expandSnapshot(data) {
 function subscribe(url, {
   delayMs = 0, timeoutMs, snapshot, event, disconnected, quote, minutes, historyError, streamDown,
   socket: createSocket = endpoint => new WebSocket(endpoint),
-}, quotes) {
+}) {
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket, deadline, cursor
   let disposed = false
@@ -130,7 +121,7 @@ function subscribe(url, {
     clearTimeout(deadline)
     // Provider timestamps can repeat for a minute. Only after two distinct
     // seconds is there a closed snapshot and a local heartbeat every 2s.
-    const timeout = timeoutMs ?? (quotes ? (cursor ? 10_000 : 180_000) : 5_000)
+    const timeout = timeoutMs ?? (cursor ? 10_000 : 180_000)
     deadline = setTimeout(() => fail('timeout'), timeout)
   }
   function connect() {
@@ -142,7 +133,7 @@ function subscribe(url, {
       if (disposed) return
       let message
       try { message = JSON.parse(data) } catch { return fail() }
-      if (quotes && (message?.type === 'error' || message?.type === 'stream-down')) {
+      if (message?.type === 'error' || message?.type === 'stream-down') {
         const codes = ['unconfigured', 'subscription', 'provider', 'timeout', 'busy']
         const reason = codes.includes(message.code) ? message.code : 'provider'
         // A cold request can finish after the upstream socket fails. The
@@ -152,15 +143,15 @@ function subscribe(url, {
       }
       // Minute context can arrive on either side of the live snapshot. It
       // never sets the cursor or extends the deadline for a live heartbeat.
-      if (quotes && message?.type === 'minutes') {
+      if (message?.type === 'minutes') {
         minutes?.(message.data)
         return
       }
-      if (quotes && message?.type === 'history-error') {
+      if (message?.type === 'history-error') {
         historyError?.(message.code === 'rate-limit' ? 'rate-limit' : 'unavailable')
         return
       }
-      if (quotes && message?.type === 'quote') {
+      if (message?.type === 'quote') {
         // A quote is an immediate display value, never a closed slot, cursor,
         // heartbeat or reason to reset retries. Only a live snapshot can resume it.
         const { price, timestampMs } = message
@@ -170,10 +161,9 @@ function subscribe(url, {
         return
       }
       if (!cursor) {
-        if (!quotes && message?.type === 'expired') return fail('expired')
         if (message?.type !== 'snapshot' || !message.data || typeof message.data !== 'object') return fail()
         let snapshotData = message.data
-        if (quotes && ('encoding' in snapshotData || 'observed' in snapshotData || 'missingCount' in snapshotData)) {
+        if ('encoding' in snapshotData || 'observed' in snapshotData || 'missingCount' in snapshotData) {
           snapshotData = expandSnapshot(snapshotData)
           if (!snapshotData) return fail('provider')
         }
@@ -197,21 +187,20 @@ function subscribe(url, {
 }
 
 export function streamConnection(series, {
-  session, setSeries, accepted, rejected, exhausted, expired, feed = openFeed, quote, failure,
+  endpoint, setSeries, accepted, rejected, exhausted, feed = openQuotes, quote, failure,
   history, historyError, streamDown,
 }) {
   let dispose = () => {}
   let retries = 0
   let closed = false
   let paused = false
-  let established = false
   let current
   function connect(delayMs) {
     if (closed) return
     dispose()
     const input = current = setSeries(series)
     dispose = feed(series, {
-      session, delayMs, create: !established, quote, historyError, streamDown,
+      endpoint, delayMs, quote, historyError, streamDown,
       minutes(data) {
         if (closed || current !== input || paused) return
         if (input.setMinutes(data)) history?.(data.stale)
@@ -222,20 +211,17 @@ export function streamConnection(series, {
           rejected()
           return false
         }
-        established = true
         retries = 0
         accepted(data.fromMs)
         return true
       },
       event: data => input.push(data),
       disconnected(reason) {
-        // Invalidate the chart handle and keep its stale pin. Automatic
-        // retries cannot recover an evicted session or a rejected subscription.
-        if (reason === 'expired') closed = true
+        // Keep the stale chart and pin. A rejected subscription or missing
+        // key requires user intervention before reconnecting.
         if (reason === 'subscription' || reason === 'unconfigured') paused = true
         failure?.(reason, paused)
         input.disconnected()
-        if (reason === 'expired') expired()
       },
     })
   }
@@ -245,7 +231,6 @@ export function streamConnection(series, {
       retries = 0
       connect(0)
     },
-    pause() { paused = true },
     disconnect() {
       paused = true
       dispose()
@@ -265,5 +250,3 @@ export function streamConnection(series, {
     },
   }
 }
-
-export { streamConnection as replayConnection }

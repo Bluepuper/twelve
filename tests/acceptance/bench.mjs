@@ -5,7 +5,8 @@ import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { arch, cpus, platform, release, totalmem } from 'node:os'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright'
-import { FOCUS, MINUTE } from '../../fixtures/minutes.mjs'
+import { FOCUS, MINUTE } from '../fixtures/minutes.mjs'
+import { installFixtures, installStream } from './harness.mjs'
 import { startServer } from '../../server/server.mjs'
 
 const { values: { smoke, resume } } = parseArgs({ options: {
@@ -15,12 +16,12 @@ const profile = smoke
   ? { warmupMs: 1200, runMs: 3200, repeats: 1, liveMs: 2200, idleMs: 400 }
   : { warmupMs: 10000, runMs: 60000, repeats: 3, liveMs: 60000, idleMs: 1000 }
 const viewport = { width: 1440, height: 900 }
-const reportPath = 'evidence/features/bench' + (smoke ? '-smoke' : '') + '.json'
+const reportPath = 'test-results/bench' + (smoke ? '-smoke' : '') + '.json'
 const groups = smoke ? [[1, 1], [2, 15]] : [1, 2].flatMap(n => [1, 5, 15].map(tf => [n, tf]))
 
 async function fingerprint() {
   const hash = createHash('sha256')
-  const inputs = ['fixtures/minutes.mjs', 'demo/reference-feed.js',
+  const inputs = ['tests/fixtures/minutes.mjs', 'tests/fixtures/history.mjs', 'tests/acceptance/harness.mjs', 'demo/reference-feed.js',
     'tests/acceptance/bench.html', 'tests/acceptance/bench.css',
     'tests/acceptance/bench-page.js', 'tests/acceptance/bench.mjs']
   for (const root of ['dist', 'server']) {
@@ -33,7 +34,7 @@ async function fingerprint() {
 
 const build = await fingerprint()
 const browser = await chromium.launch({ headless: true })
-const server = await startServer({ port: 0, fromMs: FOCUS + MINUTE - 86_400_000 })
+const server = await startServer({ port: 0 })
 const environment = {
   os: platform() + ' ' + release(), arch: arch(), cpu: cpus()[0].model,
   logicalCpus: cpus().length, memoryGiB: Math.round(totalmem() / 2 ** 30),
@@ -52,6 +53,8 @@ async function measure(group, report) {
   let fault
   page.on('pageerror', error => { fault = error })
   try {
+    await installFixtures(page)
+    await installStream(page, FOCUS + MINUTE - 86_400_000)
     await page.goto(server.origin + '/tests/acceptance/bench.html')
     const bench = await page.evaluateHandle(async options => {
       const { prepare } = await import('./bench-page.js')
@@ -89,10 +92,10 @@ async function measure(group, report) {
 }
 
 try {
-  await mkdir('evidence/features', { recursive: true })
+  await mkdir('test-results', { recursive: true })
   const report = resume ? JSON.parse(await readFile(reportPath, 'utf8')) : {
     startedAt: new Date().toISOString(), build, smoke, profile, environment,
-    workload: '86,400 closed slots per chart over loopback WebSocket, one update/s per symbol. '
+    workload: '86,400 closed slots per chart over a Playwright test WebSocket, one update/s per symbol. '
       + 'Each chart keeps 09:53–10:43 UTC pinned. New arrivals are outside that closed 50-minute range. '
       + 'Synthetic pointer drags and wheel zoom alternate every two seconds on all canvases. '
       + 'Nearest-rank p95 of consecutive RAF intervals, onDraw monotonic durations and time from '

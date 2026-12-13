@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { FOCUS, MINUTE, SECOND } from '../../fixtures/minutes.mjs'
+import { FOCUS, MINUTE, SECOND } from '../fixtures/minutes.mjs'
 import { action, answer, assertLayout, button, candle, error, expectedBar, fixture, ink, labelsFit,
   pin, read, reading, screenshot, stable } from './interactions.mjs'
 
@@ -68,8 +68,22 @@ export async function touch(page) {
   await pin(page)
   await range.waitFor()
   await assertLayout(page)
+
+  // A swipe starting on the readout should scroll the page and leave the plot still.
+  await page.setViewportSize({ width: 390, height: 540 })
+  await page.evaluate(() => scrollTo(0, 0))
+  const beforeScroll = await read(api)
+  const readout = await page.locator('.wc-reading').boundingBox()
+  const outside = (type, offset) => cdp.send('Input.dispatchTouchEvent', { type,
+    touchPoints: offset === undefined ? [] : [{ x: readout.x + 16, y: readout.y + 10 - offset, id: 42 }] })
+  await outside('touchStart', 0)
+  for (const offset of [25, 60, 90, 125]) await outside('touchMove', offset)
+  await outside('touchEnd')
+  await page.waitForFunction(() => scrollY > 50)
+  const outsideChartScrollCssPx = await page.evaluate(() => scrollY)
+  stable(beforeScroll, await read(api))
   return { rangeUnchanged: true, longPressPrice: expected, pinchErrorCssPx: pinchError, ...result, landscapeWidth: landscape.width,
-    landscapeDpr: landscape.dpr, restoredPortrait: true }
+    landscapeDpr: landscape.dpr, restoredPortrait: true, outsideChartScrollCssPx }
 }
 
 const axes = frame => frame.labels.filter(({ text }) => /^\d+\.\d+$|^\d\d:\d\d:\d\d$|^UTC$/.test(text))
@@ -84,7 +98,7 @@ export async function marker(page, kind, count = 900) {
     const x = []
     for (let i = 0; i < row.length; i += 4) {
       const [r, g, b] = row.slice(i, i + 3)
-      if (r > 150 && r - g > 60 && (kind === 'correction' ? g - b > 45 : g - b < 30)) x.push(i / 4 / ratio)
+      if (r > 150 && r - g > 60 && (kind === 'correction' ? g - b > 45 : g - b < 30)) x.push((i / 4 + 0.5) / ratio)
     }
     return x
   }, kind)

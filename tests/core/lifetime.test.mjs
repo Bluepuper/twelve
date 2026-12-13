@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { ChartState } from '../../dist/core/index.js'
-import { FOCUS, MINUTE, SERIES } from '../../fixtures/minutes.mjs'
-import { createReplay } from '../../server/replay.mjs'
+import { FOCUS, MINUTE, SERIES } from '../fixtures/minutes.mjs'
+import { createReplay } from '../fixtures/history.mjs'
 
 function retainHandle(action) {
   const owner = { events: 0 }

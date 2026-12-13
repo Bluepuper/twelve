@@ -6,7 +6,7 @@ export { validKey }
 
 export const keyFile = new URL('../.env.local', import.meta.url)
 
-// Only the demo and live test entry points call this. Importing the server
+// Only the local server and live test entry points call this. Importing the server
 // or running offline checks must never load a developer's credentials.
 export function readApiKey(env = process.env, file = keyFile) {
   const override = env.TWELVE_DATA_API_KEY
@@ -23,7 +23,7 @@ export function readApiKey(env = process.env, file = keyFile) {
       closeSync(fd)
     }
   } catch {
-    // Missing, inaccessible or invalid local configuration leaves replay available.
+    // Missing, inaccessible or invalid local configuration disables provider access.
     return undefined
   }
 }

@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
 import { startServer } from '../../server/server.mjs'
 import { createStream } from '../../server/twelve.mjs'
 import { checkStream } from '../live.mjs'
@@ -49,7 +51,7 @@ test('native Node WebSocket sends the provider header, never a URL credential', 
   assert.deepEqual(await failed.promise, { type: 'error', code: 'provider' })
 })
 
-test('offline default ignores local configuration and refuses live subscriptions', { timeout }, async t => {
+test('programmatic startup ignores local configuration and refuses subscriptions without a key', { timeout }, async t => {
   const origin = await local(t)
   assert.deepEqual(await (await fetch(origin + '/config')).json(), { twelveData: false })
   assert.deepEqual(await firstMessage(origin), { type: 'error', code: 'unconfigured' })
@@ -62,9 +64,33 @@ test('unconfigured mode never uses an injected provider transport', { timeout },
     async fetchHistory() { attempts++ },
   })
   assert.equal((await fetch(origin + '/demo/')).status, 200)
-  assert.equal((await firstMessage(origin, '/feed/replay?symbol=DEMO&create=1')).type, 'snapshot')
+  assert.equal((await fetch(origin + '/twelve?before=60000', {
+    headers: { 'X-Chart-History': '1' },
+  })).status, 503)
   assert.deepEqual(await firstMessage(origin), { type: 'error', code: 'unconfigured' })
   assert.equal(attempts, 0)
+})
+
+test('the app server exposes no session controls, test files or alternate feed', { timeout }, async t => {
+  const origin = await local(t)
+  assert.equal(await firstMessage(origin, '/feed/viewer?symbol=DEMO&create=1'), 'rejected')
+  for (const action of ['drop', 'revise', 'end']) {
+    const response = await fetch(origin + '/control/viewer/' + action, { method: 'POST' })
+    assert.equal(response.status, 405)
+  }
+  for (const path of ['/fixtures/minutes.mjs', '/tests/fixtures/minutes.mjs',
+    '/tests/acceptance/fixture.html', '/tests/acceptance/fixture.js', '/qa/fixture.html', '/demo/host.js']) {
+    assert.equal((await fetch(origin + path)).status, 404, path)
+  }
+})
+
+test('obsolete command-line arguments cannot silently open the live server', () => {
+  const script = fileURLToPath(new URL('../../server/server.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [script, '--replay'], {
+    encoding: 'utf8', env: { PORT: '0', TWELVE_DATA_API_KEY: '' }, timeout: 5000,
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Usage: node server\/server\.mjs/)
 })
 
 test('only an accepted live viewer starts history and the next viewer receives it from cache',
@@ -81,7 +107,7 @@ test('only an accepted live viewer starts history and the next viewer receives i
       },
     })
     assert.equal((await fetch(origin + '/demo/')).status, 200)
-    assert.equal((await firstMessage(origin, '/feed/replay?symbol=DEMO&create=1')).type, 'snapshot')
+    assert.equal(await firstMessage(origin, '/feed/viewer?symbol=DEMO&create=1'), 'rejected')
     assert.equal(await firstMessage(origin, '/twelve', { Origin: 'https://elsewhere.invalid' }), 'rejected')
     assert.equal(requests, 0)
     const expected = { type: 'minutes', data: { symbol: 'BTC/USD', stale: false,
@@ -108,7 +134,6 @@ test('configuration is a boolean, static secrets are inaccessible, only same-ori
     assert.equal(await firstMessage(origin, '/twelve', {}), 'rejected')
     assert.equal(await firstMessage(origin, '/twelve', { Origin: 'https://elsewhere.invalid' }), 'rejected')
     assert.equal(await firstMessage(origin, '/twelve?symbol=AAPL'), 'rejected')
-    assert.equal(await firstMessage(origin, '/feed/notreal?symbol=BTC%2FUSD&create=1'), 'rejected')
     assert.equal(attempts, 0)
     assert.deepEqual(await firstMessage(origin), { type: 'error', code: 'provider' })
     assert.equal(attempts, 1)

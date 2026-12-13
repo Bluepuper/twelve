@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ChartState } from '../../dist/core/index.js'
-import { FOCUS, MINUTE as M, SECOND as S, SERIES, TIE } from '../../fixtures/minutes.mjs'
-import { createReplay } from '../../server/replay.mjs'
+import { FOCUS, MINUTE as M, SECOND as S, SERIES, TIE } from '../fixtures/minutes.mjs'
+import { createReplay } from '../fixtures/history.mjs'
 
 const start = Date.UTC(2026, 0, 12, 9, 53)
 const end = Date.UTC(2026, 0, 12, 10, 43)

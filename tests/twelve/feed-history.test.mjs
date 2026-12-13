@@ -84,3 +84,60 @@ test('only live acceptance resets backoff, invalid minutes do not reject live hi
   assert.equal(attempts.length, 6)
   assert.deepEqual(log, Array(6).fill([false, 'unavailable']).flat())
 })
+
+test('invalid envelopes and heartbeats close the feed once and ignore late events', async t => {
+  const faults = [
+    { type: 'heartbeat', ...cursor, seq: 2 },
+    { type: 'heartbeat', ...cursor, epoch: 'another' },
+    snapshot, { type: 'unexpected' }, null,
+  ]
+  for (const fault of faults) {
+    await t.test(JSON.stringify(fault), sub => {
+      let signals = 0
+      const { send, dispose } = transport(sub, {
+        snapshot() {}, event: () => assert.fail('Late callback'), disconnected() { signals++ },
+      })
+      send(snapshot)
+      send(fault)
+      send({ type: 'event', data: { ...cursor, seq: 2 } })
+      dispose()
+      assert.equal(signals, 1)
+    })
+  }
+})
+
+test('retry backoff stops after five waits, manual retry and accepted history reset it', () => {
+  const pending = []
+  let exhausted = 0
+  let disposals = 0
+  const connection = streamConnection(QUOTES, {
+    setSeries: () => ({ setHistory: () => true, disconnected() {} }),
+    accepted() {}, rejected() {}, exhausted() { exhausted++ },
+    feed(series, callbacks) {
+      pending.push(callbacks)
+      let active = true
+      return () => { if (active) disposals++; active = false }
+    },
+  })
+  connection.start()
+  for (let i = 0; i < 6; i++) connection.resync()
+  assert.equal(pending.length, 6)
+  assert.equal(exhausted, 1)
+  assert.equal(disposals, 6)
+  assert.equal(pending[0].delayMs, 0)
+  for (let i = 1; i <= 5; i++) {
+    const base = 500 * 2 ** (i - 1)
+    assert.ok(pending[i].delayMs >= base && pending[i].delayMs < base + 250)
+  }
+  connection.start()
+  connection.resync()
+  pending.at(-1).snapshot({})
+  connection.resync()
+  assert.ok(pending.at(-1).delayMs < 750)
+  connection.disconnect()
+  connection.resync()
+  connection.destroy()
+  connection.start()
+  assert.equal(pending.length, 9)
+  assert.equal(disposals, pending.length)
+})

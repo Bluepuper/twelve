@@ -1,7 +1,8 @@
 // This driver stays in a browser module. Playwright retains a handle to its
 // methods, never a global chart or an array of market data.
 import { init } from '../../dist/chart.js'
-import { FOCUS, MINUTE, SECOND, SERIES, TIE, correction, minute } from '../../fixtures/minutes.mjs'
+import { createReplay } from '../fixtures/history.mjs'
+import { FOCUS, MINUTE, SECOND, SERIES, TIE, correction, minute } from '../fixtures/minutes.mjs'
 
 export const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
 
@@ -82,15 +83,21 @@ function history(kind) {
 
 export async function mount(kind) {
   const host = document.querySelector('main')
-  const { start, timeframeMs, snapshot } = history(kind)
+  const stream = kind === 'range' ? createReplay() : undefined
+  const { start, timeframeMs, snapshot } = stream
+    ? { start: FOCUS, timeframeMs: MINUTE, snapshot: stream.snapshot() }
+    : history(kind)
   let metrics, draws = 0, seq = 0, frontier = snapshot.closedBeforeMs
-  let last
+  let last, resyncs = 0
   const chart = init(host, {
     timeframeMs, onDraw(m) { metrics = m; draws++ },
-    onResync() { throw new Error('Fixture unexpectedly went stale') },
+    onResync() {
+      if (!stream) throw new Error('Fixture unexpectedly went stale')
+      resyncs++
+    },
   })
   const ink = observeInk()
-  const input = chart.setSeries(SERIES)
+  let input = chart.setSeries(SERIES)
   if (!input.setHistory(snapshot)) throw new Error('Fixture rejected')
   const initial = kind === 'drawdown' ? chart.inspect(start, 121, 119) : chart.inspect(start, 101, 99)
   if (kind === 'correction') chart.pin()
@@ -106,9 +113,26 @@ export async function mount(kind) {
   await read()
   return {
     initial, ink, read,
+    async inspect(startMs) { const result = chart.inspect(startMs, 101, 99); await read(); return result },
+    async disconnect() { input.disconnected(); return read() },
+    reviseOffline() { stream.revise() },
+    async recover(keepLast) {
+      const snapshot = stream.snapshot()
+      if (keepLast !== undefined) {
+        snapshot.slots = snapshot.slots.slice(-keepLast)
+        snapshot.fromMs = snapshot.slots[0].startMs
+      }
+      input = chart.setSeries(SERIES)
+      const accepted = input.setHistory(snapshot)
+      return { accepted, slots: snapshot.slots.length, resyncs, metrics: await read() }
+    },
     async measure(startMs, endMs) { chart.setRange(startMs, endMs); return read() },
     async advance(n) {
       for (let i = 0; i < n; i++) {
+        if (stream) {
+          input.push(stream.advance())
+          continue
+        }
         const startMs = frontier
         frontier += SECOND
         push({ startMs, open: 100, high: 100.2, low: 99.8, close: 100, volume: 1 })
@@ -116,7 +140,8 @@ export async function mount(kind) {
       return read()
     },
     async revise() {
-      if (kind === 'correction') {
+      if (stream) input.push(stream.revise())
+      else if (kind === 'correction') {
         // Change the price domain as well as the answer. Independent scaling
         // would cause the 101/99 guide positions to move between versions.
         push({ startMs: start + 449 * SECOND, open: 100, high: 100.2, low: 96.25, close: 100, volume: 1 })

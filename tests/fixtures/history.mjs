@@ -1,8 +1,8 @@
-import { FOCUS, MINUTE, SECOND, SERIES, TIE, correction, minute } from '../fixtures/minutes.mjs'
+import { FOCUS, MINUTE, SECOND, SERIES, TIE, correction, minute } from './minutes.mjs'
 
 const DAY = 86_400_000
 const FRONTIER = FOCUS + MINUTE
-const DEMO_START = Math.floor(TIE / 900_000) * 900_000 - 2 * 60 * MINUTE
+const DEFAULT_START = Math.floor(TIE / 900_000) * 900_000 - 2 * 60 * MINUTE
 
 // Evaluate the same synthetic price path at every UTC second, independently
 // of how many clients or browser timers are running. Prices use integer ticks.
@@ -23,9 +23,9 @@ function generate(startMs) {
   }
 }
 
-export function createReplay({ symbol = SERIES.symbol, epoch = '1', fromMs = DEMO_START } = {}) {
+export function createReplay({ symbol = SERIES.symbol, epoch = '1', fromMs = DEFAULT_START } = {}) {
   if (!Number.isSafeInteger(fromMs) || fromMs % SECOND || fromMs > TIE || fromMs < FRONTIER - DAY) {
-    throw new RangeError('Invalid replay start')
+    throw new RangeError('Invalid fixture start')
   }
   const history = new Map()
   for (let start = fromMs; start < TIE; start += SECOND) history.set(start, generate(start))

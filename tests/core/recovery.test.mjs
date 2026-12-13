@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ChartState } from '../../dist/core/index.js'
-import { createReplay } from '../../server/replay.mjs'
-import { FOCUS, MINUTE, SECOND, SERIES } from '../../fixtures/minutes.mjs'
+import { createReplay } from '../fixtures/history.mjs'
+import { FOCUS, MINUTE, SECOND, SERIES } from '../fixtures/minutes.mjs'
 
 // Reference implementation uses the original server log, independent of which
 // callbacks the client receives. No engine helpers or cached buckets are used.

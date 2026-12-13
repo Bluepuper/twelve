@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright'
+import { installFixtures } from '../acceptance/harness.mjs'
 import { startServer } from '../../server/server.mjs'
 import { action, assertLayout, button, reading } from '../acceptance/interactions.mjs'
 import { renderedCandles } from './candles.mjs'
@@ -74,7 +75,7 @@ test('measure and inspect closed BTC/USD history while the provider has sent no 
       frames.push(JSON.parse(text).type)
     })
   })
-  await page.goto(server.origin + '/demo/#twelve')
+  await page.goto(server.origin + '/demo/')
   await upstream.promise
   await page.getByText('Awaiting a price', { exact: true }).waitFor()
   await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
@@ -136,6 +137,7 @@ test('published history and pinned quote corrections retain separate provenance'
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     const activate = locator => touch ? locator.tap() : locator.click()
+    await installFixtures(page)
     await page.goto(server.origin + '/tests/acceptance/fixture.html')
     // Exercise the public chart input directly to supply a precise partial
     // quote minute and both revisions without a provider or browser globals.

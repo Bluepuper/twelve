@@ -2,8 +2,8 @@
 // resources, not registrations. Native DOM and heap counters are checked
 // separately over CDP so the probes cannot mask detached charts.
 import { init } from '../../dist/chart.js'
-import { FOCUS, MINUTE, SERIES, correction } from '../../fixtures/minutes.mjs'
-import { openFeed } from '../../demo/reference-feed.js'
+import { FOCUS, MINUTE, SERIES, correction } from '../fixtures/minutes.mjs'
+import { openQuotes } from '../../demo/reference-feed.js'
 
 function resources(weak) {
   const listeners = new Set(), observers = new Set(), captures = new Map()
@@ -80,7 +80,6 @@ export function startAudit() {
   const count = resources(weak)
   let active, lateNotifications = 0
   async function mount() {
-    const session = crypto.randomUUID()
     const ready = Promise.withResolvers()
     let destroyed = false, disposals = 0, probes = 0, latest, history
     const notify = () => { if (destroyed) lateNotifications++ }
@@ -103,8 +102,8 @@ export function startAudit() {
       },
     })
     const input = chart.setSeries(SERIES)
-    const dispose = openFeed(SERIES, {
-      session, create: true,
+    const dispose = openQuotes(SERIES, {
+      endpoint: '/test-stream/' + SERIES.symbol,
       snapshot(s) {
         history = s
         if (input.setHistory(s)) ready.resolve()
@@ -140,8 +139,6 @@ export function startAudit() {
       lateInputs()
       host.classList.remove('narrow')
       if (host.childNodes.length) throw new Error('Owned nodes still attached')
-      const response = await fetch('/control/' + session + '/end', { method: 'POST' })
-      if (!response.ok) throw new Error('Replay session cleanup failed')
       return { before, immediate, disposals, probes }
     }
     return { x: box.x + 80, y: box.y + 50, id: 1 }

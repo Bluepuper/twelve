@@ -1,4 +1,4 @@
-// Synthetic UTC fixture shared by the independent tests and the replay host.
+// UTC inputs for isolated chart tests.
 export const MINUTE = 60_000
 export const SECOND = 1_000
 export const FOCUS = Date.UTC(2026, 0, 12, 10, 42)

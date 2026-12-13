@@ -84,15 +84,20 @@ async function hosted(t, options, config) {
 async function assertNoFallback(page) {
   const body = page.locator('body')
   assert.doesNotMatch(await body.textContent(), /synthetic|replay|setup:key|terminal|credential/i)
-  assert.equal(await body.locator('#setup, #scenario, form, a[href]').count(), 0)
+  assert.equal(await body.locator('#setup, #twelve, #replay, #scenario, #reset, form, a[href]').count(), 0)
 }
 
-test('only live site assets are published', () => {
+test('only live site assets are published', async () => {
   for (const name of ['index.html', 'hosted.js', 'quotes.js', 'quote-price.js', 'dist/chart.js']) {
     assert(assets.has(name), name)
   }
-  for (const name of ['fixtures', 'server', 'main.js', 'host.js', 'hosted.html']) {
+  for (const name of ['fixtures', 'server', 'tests', 'main.js', 'host.js', 'hosted.html']) {
     assert(!assets.has(name), name)
+  }
+  for (const name of assets) {
+    if (!/\.(?:js|css|html)$/.test(name)) continue
+    const contents = await readFile(outputDirectory + '/' + name, 'utf8')
+    assert.doesNotMatch(contents, /synthetic replay|replayConnection|createReplay|\/control\/|\/feed\/|quote-strip|quote-count|Arrivals in this tab/i, name)
   }
 })
 
@@ -108,7 +113,13 @@ for (const [device, options] of Object.entries({
     const notice = text => page.locator('#market-notice').filter({ hasText: text }).waitFor()
     const quote = text => page.locator('#quote-price').filter({ hasText: text }).waitFor()
     const canvas = page.locator('.wc-main')
-    await page.goto(origin + '/#replay')
+    await page.addInitScript(() => {
+      const baseline = new Set(Object.getOwnPropertyNames(window))
+      window.addedGlobals = () => Object.getOwnPropertyNames(window).filter(name =>
+        !baseline.has(name) && name !== 'addedGlobals' && !name.startsWith('__playwright') &&
+        !(window[name] instanceof Element))
+    })
+    await page.goto(origin)
     await status(/^Unavailable$/)
     await notice(/Live BTC\/USD quotes from Twelve Data are currently unavailable/)
     await assertNoFallback(page)
@@ -127,15 +138,31 @@ for (const [device, options] of Object.entries({
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     assert.ok((await renderedCandles(canvas)).length >= published.length)
     await quote(/^—$/)
+    const waitingTop = (await canvas.boundingBox()).y
     send({ type: 'quote', price: 94_121.25, timestampMs: minute })
     await quote('$94,121.25')
     await status(/^Receiving$/)
+    assert.equal(await page.locator('#quote-time').getAttribute('datetime'), '2025-05-01T10:42:00.000Z')
     send({ type: 'quote', price: 94_123.45, timestampMs: minute + 1000 })
     send(snapshot)
     await quote('$94,123.45')
     await status(/^Streaming$/)
     assert.equal(await page.locator('#quote-time').getAttribute('datetime'), '2025-05-01T10:42:01.000Z')
-    await page.locator('#quote-count').filter({ hasText: /^2 received$/ }).waitFor()
+    assert.equal(await page.locator('#quote-count, #quote-strip').count(), 0)
+    assert.equal(await page.getByText('Arrivals in this tab', { exact: true }).count(), 0)
+    await page.evaluate(() => new Promise(resolve => {
+      window.addEventListener('hashchange', resolve, { once: true })
+      location.hash = '#replay'
+    }))
+    await quote('$94,123.45')
+    await status(/^Streaming$/)
+    await assertNoFallback(page)
+    assert.equal(site.checks(), 2)
+    assert.equal(site.sockets.length, 1)
+    assert.deepEqual(await page.evaluate(() => window.addedGlobals()), [])
+    assert.doesNotMatch(await page.locator('.wc-primary').innerHTML(),
+      /startMs|closedBeforeMs|["']slots["']|api[_-]?key|password|bearer\s/i)
+    assert.equal((await canvas.boundingBox()).y, waitingTop, 'The first quotes should not shift the chart')
     await assertLayout(page)
 
     send({ type: 'history-error', code: 'rate-limit' })

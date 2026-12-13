@@ -1,27 +1,28 @@
 import assert from 'node:assert/strict'
-import { FOCUS, MINUTE } from '../../fixtures/minutes.mjs'
-import { action, answer, assertLayout, assertVersion, button, expectedBar, fixture, pin, read, reading, stable } from './interactions.mjs'
+import { FOCUS, MINUTE, SECOND, TIE } from '../fixtures/minutes.mjs'
+import { action, answer, assertLayout, assertVersion, button, expectedBar, fixture, ink as fixtureInk,
+  labelsFit, pin, read, reading, screenshot, stable } from './interactions.mjs'
+import { marker } from './mobile.mjs'
 
-export const rangeStart = FOCUS - 49 * MINUTE
-export const rangeEnd = FOCUS + MINUTE
+const rangeStart = FOCUS - 49 * MINUTE
+const rangeEnd = FOCUS + MINUTE
 const chart = page => page.locator('.wc-chart')
 const canvas = page => page.locator('.wc-main')
 const summary = page => page.locator('.wc-range-summary')
 const preview = page => page.locator('.wc-range-preview')
 const paint = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
 const focusIs = locator => locator.evaluate(node => document.activeElement === node)
-const isMinute = text => /^\d\d:\d\d$/.test(text)
 const clock = ms => new Date(ms).toISOString().slice(11, 16)
 const minuteOf = label => Number(label.slice(0, 2)) * 60 + Number(label.slice(3, 5))
 const panelText = locator => locator.innerText().then(text => text.replace(/\s+/g, ' ').trim())
 
-export async function assertBounds(page, start = rangeStart, end = rangeEnd) {
+async function assertBounds(page, start = rangeStart, end = rangeEnd) {
   await page.locator('.wc-chart[data-range=true][data-range-start-ms="' + start +
     '"][data-range-end-ms="' + end + '"]').waitFor()
   assert.match(await panelText(summary(page)), new RegExp(clock(start) + '.*' + clock(end) + '\\s+UTC'))
 }
 
-export async function assertReplayRange(page) {
+async function assertReferenceRange(page) {
   await assertBounds(page)
   const text = await panelText(summary(page))
   assert.match(text, /\b0\.00%/)
@@ -39,7 +40,7 @@ export async function assertReplayRange(page) {
   return text
 }
 
-export async function timeframe(page, minutes, activate = locator => locator.click()) {
+async function timeframe(page, minutes, activate = locator => locator.click()) {
   await activate(button(page, minutes + 'm'))
   await page.locator('.wc-chart[data-timeframe-ms="' + minutes * MINUTE + '"]').waitFor()
   await paint(page)
@@ -92,7 +93,7 @@ async function showDetails(page, activate = locator => locator.click()) {
 }
 
 // Use the real pointer or tap to select 09:53 and 10:43 while displaying 15m.
-async function measureReplay(page, observed, touch) {
+async function measureRange(page, observed, touch) {
   const activate = locator => touch ? locator.tap() : locator.click()
   await timeframe(page, 15, activate)
   await canvas(page).scrollIntoViewIfNeeded()
@@ -134,15 +135,15 @@ async function stepTo(page, label) {
   await preview(page).filter({ hasText: label + ' UTC' }).waitFor()
 }
 
-export async function replayFeatures(page, name) {
+export async function rangeFeatures(page, name) {
   const touch = name === 'featuresTouch'
   const activate = locator => touch ? locator.tap() : locator.click()
-  await page.locator('#connection[data-state=live]').waitFor()
+  const api = await fixture(page, 'range')
   await answer(page, 'upper')
   const observed = await observePlot(page)
-  const overlay = await measureReplay(page, observed, touch)
+  const overlay = await measureRange(page, observed, touch)
   await showDetails(page, activate)
-  const baseline = await assertReplayRange(page)
+  const baseline = await assertReferenceRange(page)
   await assertLayout(page)
   if (!touch) {
     // On coarse bars, arrow keys must hit minute boundaries inside the same
@@ -162,10 +163,11 @@ export async function replayFeatures(page, name) {
     await assertBounds(page)
   }
 
-  await activate(button(page, '10:41'))
+  await timeframe(page, 1, activate)
+  await api.evaluate((driver, ms) => driver.inspect(ms), TIE)
   await answer(page, 'unknown')
   assert.match(await panelText(page.locator('.wc-reason')), /same second/i)
-  await activate(button(page, '10:42'))
+  await api.evaluate((driver, ms) => driver.inspect(ms), FOCUS)
   await answer(page, 'upper')
   await activate(button(page, 'Pin'))
   await pin(page)
@@ -187,21 +189,30 @@ export async function replayFeatures(page, name) {
   else await page.setViewportSize({ width: 1366, height: 768 })
   await paint(page)
 
-  await activate(button(page, 'Revise 10:42:06'))
+  const stripAxes = async () => (await fixtureInk(api)).strip.labels.filter(({ text }) => !/^[12?] /.test(text))
+  const originalAxes = await stripAxes()
+  await api.evaluate(driver => driver.revise())
   await assertVersion(page, false)
+  assert.deepEqual(await stripAxes(), originalAxes)
   const latest = page.locator('.wc-latest')
   assert.match(await panelText(latest), /Received via stream/)
   assert.match(await panelText(latest), /10:42:06.*99\.80.*98\.90/)
   assert.match(await panelText(latest), /unchanged/i)
   await showDetails(page, activate)
-  assert.equal(await assertReplayRange(page), baseline)
+  assert.equal(await assertReferenceRange(page), baseline)
   await activate(button(page, 'As seen'))
   await assertVersion(page, true)
+  assert.deepEqual(await stripAxes(), originalAxes)
   await activate(button(page, 'Now'))
   await assertVersion(page, false)
+  const { main, strip } = await fixtureInk(api)
+  const markerX = await marker(page, 'correction', 60)
+  const lowerDotX = strip.dots[1][0]
+  assert.ok(Math.abs(markerX - lowerDotX) <= 1, 'Corrected second does not align with the lower hit: ' + markerX + ' vs ' + lowerDotX)
+  labelsFit(main, (await canvas(page).boundingBox()).width)
+  labelsFit(strip, (await page.locator('.wc-strip').boundingBox()).width)
   await assertLayout(page)
-  if (touch) await page.waitForTimeout(350) // Let the native tap highlight fade.
-  await page.screenshot({ path: 'evidence/features/browser/' + name + '.png', fullPage: true })
+  await screenshot(page, name)
 
   await activate(button(page, 'Release candle'))
   await page.locator('.wc-chart[data-pinned=false]').waitFor()
@@ -209,94 +220,90 @@ export async function replayFeatures(page, name) {
   await activate(action(page, 'locate-peak'))
   await page.locator('.wc-chart[data-following=false]').waitFor()
   assert.ok(await focusIs(canvas(page)))
-  await activate(button(page, '10:42'))
+  await api.evaluate((driver, ms) => driver.inspect(ms), FOCUS)
   await activate(button(page, 'Pin'))
   await pin(page)
   await activate(button(page, 'Clear range'))
   await page.locator('.wc-chart[data-range=false]').waitFor()
   await pin(page)
   return { measuredBy: touch ? 'touch' : 'mouse and keyboard', overlayCssPx: overlay, afterResize: true,
-    utcWindow: '09:53–10:43', beforeAndAfter: baseline, candle: expectedBar }
+    utcWindow: '09:53–10:43', beforeAndAfter: baseline, candle: expectedBar, markerX, lowerDotX, sharedAxes: true }
 }
 
-export async function rangeRecovery(page, name, snapshots, nextUpdate) {
-  await page.locator('#connection[data-state=live]').waitFor()
+export async function rangeRecovery(page, name) {
+  const api = await fixture(page, 'range')
   const observed = await observePlot(page)
-  await measureReplay(page, observed, false)
+  await measureRange(page, observed, false)
   await showDetails(page)
-  const baseline = await assertReplayRange(page)
-  await button(page, '10:42').click()
+  const baseline = await assertReferenceRange(page)
+  await timeframe(page, 1)
+  await api.evaluate((driver, ms) => driver.inspect(ms), FOCUS)
   await button(page, 'Pin').click()
   await pin(page)
   await canvas(page).press('PageUp')
   await page.locator('.wc-chart[data-following=false]').waitFor()
-  await paint(page)
-
-  const ticks = async () => axis(await ink(observed)).filter(label => isMinute(label.time))
+  const before = await read(api)
+  const ticks = async () => axis(await ink(observed))
   const panned = await ticks()
   assert.ok(panned.length >= 2)
-  await button(page, 'Disconnect').click()
+  stable(before, await api.evaluate(driver => driver.disconnect()))
   await page.locator('.wc-chart[data-status=stale]').waitFor()
-  await button(page, 'Revise 10:42:06').click()
-  await page.locator('#notice').filter({ hasText: 'Revised offline' }).waitFor()
+  await api.evaluate(driver => driver.reviseOffline())
   await answer(page, 'upper')
   assert.deepEqual(await ticks(), panned)
-  assert.equal(await assertReplayRange(page), baseline)
+  assert.equal(await assertReferenceRange(page), baseline)
 
-  // Observe the first rejection before the automatic retry. The browser stores
-  // only the rendered state sampled at that transition.
-  const transition = await page.evaluateHandle(() => {
-    let rejected
-    const notice = document.querySelector('#notice')
-    const observer = new MutationObserver(() => {
-      if (!notice.textContent.includes('Requesting full history')) return
-      const { rangeStartMs, rangeEndMs, pinned, status, following } = document.querySelector('.wc-chart').dataset
-      rejected = { rangeStartMs, rangeEndMs, pinned, status, following,
-        answer: document.querySelector('.wc-answer').textContent,
-        summary: document.querySelector('.wc-range-summary').innerText.replace(/\s+/g, ' ').trim(),
-        latest: document.querySelector('.wc-latest')?.innerText ?? '',
-        focused: document.activeElement === document.querySelector('.wc-main') }
-      observer.disconnect()
-    })
-    observer.observe(notice, { childList: true, characterData: true, subtree: true })
-    return () => rejected
-  })
-  const reconnect = button(page, 'Reconnect')
-  // Put focus back on the plot in the same click task, before loopback can
-  // deliver a snapshot. Neither rejection nor recovery should move it.
-  await reconnect.evaluate(node => node.addEventListener('click', () => {
-    document.querySelector('.wc-main').focus({ preventScroll: true })
-  }, { once: true }))
-  await reconnect.click()
-  await page.getByText('Partial history rejected. Full history restored.', { exact: true }).waitFor()
+  const rejected = await api.evaluate(driver => driver.recover(10))
+  assert.equal(rejected.accepted, false)
+  assert.equal(rejected.slots, 10)
+  assert.equal(rejected.resyncs, 2, 'Disconnect and rejected history each request recovery')
+  stable(before, rejected.metrics)
+  await page.locator('.wc-chart[data-status=stale]').waitFor()
+  await pin(page)
+  await answer(page, 'upper')
+  assert.equal(await panelText(page.locator('.wc-latest')), '')
+  assert.equal(await assertReferenceRange(page), baseline)
+  assert.deepEqual(await ticks(), panned)
+  assert.ok(await focusIs(canvas(page)))
+
+  const box = await canvas(page).boundingBox()
+  await page.mouse.move(box.x + 401, box.y + 120)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 285, box.y + 120, { steps: 3 })
+  await page.locator('.wc-main.wc-dragging').waitFor()
+  const dragging = await read(api)
+  const held = await ticks()
+  assert.notDeepEqual(held, panned)
+
+  const restored = await api.evaluate(driver => driver.recover())
+  assert.equal(restored.accepted, true)
+  assert.ok(restored.slots > 120)
+  assert.equal(restored.resyncs, rejected.resyncs)
+  stable(dragging, restored.metrics)
+  await page.locator('.wc-chart[data-status=live]').waitFor()
   await assertVersion(page, false)
-  const rejected = await transition.evaluate(get => get())
-  assert.deepEqual(rejected, {
-    rangeStartMs: String(rangeStart), rangeEndMs: String(rangeEnd),
-    pinned: 'true', status: 'stale', following: 'false', answer: 'Upper first', latest: '', summary: baseline,
-    focused: true,
-  })
-  assert.equal(snapshots.length, 3)
-  assert.ok(snapshots[0] > 120 && snapshots[1] === 10 && snapshots[2] >= snapshots[0])
   const change = await panelText(page.locator('.wc-latest'))
   assert.match(change, /First seen during recovery/)
   assert.match(change, /10:42:06.*99\.80.*98\.90/)
   assert.match(change, /unchanged/i)
-  assert.equal(await assertReplayRange(page), baseline)
-  assert.deepEqual(await ticks(), panned)
+  assert.equal(await assertReferenceRange(page), baseline)
+  assert.deepEqual(await ticks(), held)
   assert.ok(await focusIs(canvas(page)))
 
-  await nextUpdate()
-  await paint(page)
+  const advanced = await api.evaluate(driver => driver.advance(1))
+  assert.equal(advanced.frontierMs, restored.metrics.frontierMs + SECOND)
+  stable(dragging, advanced)
   assert.equal(await panelText(page.locator('.wc-latest')), change)
-  assert.deepEqual(await ticks(), panned)
+  assert.deepEqual(await ticks(), held)
+  await page.mouse.up()
   await action(page, 'seen').press('Enter')
   await assertVersion(page, true)
   await action(page, 'now').press('Space')
   await assertVersion(page, false)
   await assertLayout(page)
-  await page.screenshot({ path: 'evidence/features/browser/' + name + '.png', fullPage: true })
-  return { rejected, change, nextTickPreservedSelection: true, viewport: panned.map(t => t.time) }
+  await page.screenshot({ path: 'test-results/browser/' + name + '.png', fullPage: true })
+  return { rejectedSlots: rejected.slots, restoredSlots: restored.slots, change,
+    nextTickPreservedSelectionDuringDrag: true, viewport: held.map(t => t.time) }
 }
 
 export async function rangeGaps(page) {

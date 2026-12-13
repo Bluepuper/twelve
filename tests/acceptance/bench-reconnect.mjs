@@ -40,7 +40,10 @@ let browser
 try {
   browser = await chromium.launch()
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } })
-  await page.goto(server.origin + '/tests/acceptance/bench.html')
+  // Navigate to the real loopback document so the browser can open native
+  // local sockets. This probe owns both clients and the chart mount.
+  await page.route('**/demo/main.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }))
+  await page.goto(server.origin + '/demo/')
   const results = await page.evaluate(async end => {
     const { init } = await import('/dist/chart.js')
     const { openQuotes, QUOTES } = await import('/demo/reference-feed.js')
@@ -60,7 +63,7 @@ try {
     })
     await Promise.race([seeded, timeout])
     let drawn
-    const host = document.querySelector('main')
+    const host = document.getElementById('chart')
     const chart = init(host, { timeframeMs: 60_000, quoteStream: true, onDraw: stats => drawn?.(stats) })
     const samples = []
     let bytes
