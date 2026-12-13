@@ -32,7 +32,7 @@ function waitingForHistory({ ctx, width, height }: Surface, stale: boolean): voi
   ctx.textAlign = 'center'
   ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif'
   ctx.fillStyle = ink
-  ctx.fillText(stale ? 'Waiting for a connection' : 'Waiting for a closed bar', x, y + 48)
+  ctx.fillText(stale ? 'Waiting for a connection' : 'Loading chart…', x, y + 48)
   ctx.restore()
 }
 
