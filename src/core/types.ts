@@ -193,6 +193,9 @@ export type ChartOptions = {
    * unverified. A published minute supplies display prices when quote coverage
    * is incomplete. Inspections use only the observed slots. */
   quoteStream?: boolean
+  /** Show the two-level comparison in the candle inspector. Defaults to true.
+   * Hiding it keeps the observation strip, pins and programmatic inspect(). */
+  showLevelComparison?: boolean
   /** Navigation near an unloaded page on the left (older) or right (later).
    * The host owns paging, request coalescing and cancellation. */
   onHistoryEdge?(beforeMs: number, edge: 'left' | 'right'): void

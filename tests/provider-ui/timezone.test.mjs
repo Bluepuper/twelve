@@ -11,12 +11,14 @@ const closedBeforeMs = fromMs + 240_000
 const timestampMs = closedBeforeMs + 12_000
 const symbol = 'BTC/USD'
 const slots = Array.from({ length: 240 }, (_, second) => {
+  const startMs = fromMs + second * 1000
+  if (second === 130) return { startMs, missing: true }
   const minute = Math.floor(second / 60)
   const open = 100 + minute * 2
   const close = open + (minute % 2 ? -1 : 1)
   const price = [open, open + 2, open - 2][second % 60] ?? close
   return {
-    startMs: fromMs + second * 1000, open: price, high: price, low: price, close: price, volume: 1,
+    startMs, open: price, high: price, low: price, close: price, volume: 1,
   }
 })
 const snapshot = { type: 'snapshot', data: { symbol, epoch: 'utc-test', seq: slots.length, fromMs, closedBeforeMs, slots } }
@@ -84,13 +86,16 @@ test('time zone changes display labels and remembers the choice on desktop and p
     const pinned = page.locator('.wc-chart[data-pinned=true][data-minute="18:14"]')
     await pinned.waitFor()
     const values = await reading(page)
-    assert.deepEqual(values, ['104.00', '106.00', '102.00', '105.00', '60'])
-    await page.locator('.wc-first-time').filter({ hasText: /18:14:01 UTC$/ }).waitFor()
+    assert.deepEqual(values, ['104.00', '106.00', '102.00', '105.00', '59'])
+    await activate(button(page, 'Gap 18:14:10'))
+    const focused = page.locator('.wc-focus span')
+    await focused.filter({ hasText: /^Focused on 18:14:10 UTC$/ }).waitFor()
 
     await picker.selectOption('345')
     await waitQuote('2025-05-02 · 00:01:12 UTC+05:45')
     await candleTime.filter({ hasText: /^1 May 23:59 UTC\+05:45$/ }).waitFor()
-    await page.locator('.wc-first-time').filter({ hasText: /23:59:01 UTC\+05:45$/ }).waitFor()
+    await button(page, 'Gap 23:59:10').waitFor()
+    await focused.filter({ hasText: /^Focused on 23:59:10 UTC\+05:45$/ }).waitFor()
     await rangeTime.filter({ hasText: /2025-05-01 23:58.*2025-05-02 00:00/ }).waitFor()
     assert.equal(await quoteTime.getAttribute('datetime'), utcStamp)
     assert.equal(await page.locator('#quote-price').innerText(), '$107.00')

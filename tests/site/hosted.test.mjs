@@ -116,6 +116,9 @@ for (const [device, options] of Object.entries({
     let loading
     try {
       loading = await inspectEmptyChart(page)
+      await page.getByRole('heading', { level: 1, name: 'Candle Explorer', exact: true }).waitFor()
+      assert.equal(await page.title(), 'Candle Explorer · BTC/USD · Twelve Data')
+      assert.doesNotMatch(await page.locator('.wc-prompt').innerText(), /compare (?:price |provider )?levels/i)
       assert.equal(site.checks(), 1)
       assert.deepEqual(site.sockets, [])
     } finally {
@@ -132,6 +135,40 @@ for (const [device, options] of Object.entries({
     assert.equal(site.checks(), 1)
     assert.deepEqual(site.errors, [])
   })
+
+  test('a closed candle with one provider timestamp starts with a compact summary on ' + device,
+    { timeout: 15_000 }, async t => {
+      const site = await hosted(t, options, () => ({ json: { twelveData: true } }))
+      const { page, click } = site
+      await page.goto(origin)
+      const send = await site.nextSocket()
+      send({ ...snapshot, data: { ...snapshot.data, closedBeforeMs: minute + 60_000, missingCount: 59 } })
+      await page.locator('.wc-quality').filter({ hasText: /^Sparse quotes$/ }).waitFor()
+      const canvas = page.locator('.wc-main')
+      const [candle] = await renderedCandles(canvas)
+      const position = { x: candle.x, y: (await canvas.boundingBox()).height / 2 }
+      await (options.hasTouch ? canvas.tap({ position }) : canvas.click({ position }))
+
+      const inspector = page.getByRole('region', { name: 'Candle inspector' })
+      await inspector.getByText('All 2 quotes share one timestamp, 10:42:00 UTC.', { exact: true }).waitFor()
+      assert.equal(await inspector.locator('.wc-recording-coverage').innerText(), '1 of 60 seconds with quotes')
+      assert.equal(await inspector.locator('.wc-recording-prices').innerText(), '2 quotes · High 94123.45 · Low 94121.25')
+      assert.equal(await inspector.locator('.wc-results, .wc-question, .wc-hit, [data-level]').count(), 0)
+      const strip = inspector.locator('.wc-strip')
+      assert.equal(await strip.isVisible(), false)
+      const gap = 'Gap 10:42:01–10:42:59'
+      await click(gap)
+      await strip.waitFor()
+      assert.equal(await button(page, gap).getAttribute('aria-pressed'), 'true')
+      await click('Close detail')
+      await strip.waitFor({ state: 'hidden' })
+      assert.equal(await button(page, gap).getAttribute('aria-pressed'), 'false')
+      await click('Pin')
+      await page.locator('.wc-chart[data-pinned=true]').waitFor()
+      await button(page, 'As seen').waitFor()
+      await assertLayout(page)
+      assert.deepEqual(site.errors, [])
+    })
 
   test('live configuration, quotes and history on ' + device, { timeout: 20_000 }, async t => {
     let configured = false

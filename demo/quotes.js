@@ -235,6 +235,7 @@ function mountQuotes(element, endpoint, overrides, display) {
   const chart = init(host, {
     timeframeMs: 60_000,
     quoteStream: true,
+    showLevelComparison: false,
     utcOffsetMinutes: display.utcOffsetMinutes,
     onUtcOffsetChange(offset) {
       display.utcOffsetMinutes = offset

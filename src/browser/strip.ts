@@ -17,22 +17,28 @@ export function rank(order: Inspection, side: Side): string {
  * horizontal domain. Both versions always contribute to the shared price scale.
  */
 export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail, source: Evidence,
-  base: number, tick: number, focus: number | null, zone: ChartTime): void {
+  base: number, tick: number, focus: number | null, zone: ChartTime, showLevelComparison: boolean): void {
   const s = surface(canvas, dpr)
   if (!s) return
   const { width, height, ctx } = s
   const { slots, inspection } = source
   const fmt = (p: number) => price(p, tick)
   const print = (t: number) => zone.clock(t, true, base % 1000 !== 0)
-  const gutter = Math.max(58, ...[detail.lower, detail.upper].map(p => Math.ceil(ctx.measureText(fmt(p)).width + 13)))
+  const levels = showLevelComparison ? [detail.lower, detail.upper] : []
+  const bounds = [...levels]
+  for (const bar of [detail.now.bar, detail.seen?.bar]) {
+    if (bar) bounds.push(bar.low, bar.high)
+  }
+  const high = Math.max(...bounds)
+  const low = Math.min(...bounds)
+  const range = bounds.length ? priceRange(low, high, tick) : null
+  const axis = showLevelComparison ? levels : range ? [low, high] : []
+  const gutter = Math.max(58, ...axis.map(p => Math.ceil(ctx.measureText(fmt(p)).width + 13)))
   const w = Math.max(1, width - gutter)
-  const high = Math.max(detail.upper, detail.now.bar?.high ?? -Infinity, detail.seen?.bar?.high ?? -Infinity)
-  const low = Math.min(detail.lower, detail.now.bar?.low ?? Infinity, detail.seen?.bar?.low ?? Infinity)
-  const range = priceRange(low, high, tick)
-  const top = 27
-  const bottom = height - 45
+  const top = showLevelComparison ? 27 : 10
+  const bottom = height - (showLevelComparison ? 45 : 25)
   const h = bottom - top
-  const y = (p: number) => top + priceY(p, range, h)
+  const y = (p: number) => top + (range ? priceY(p, range, h) : 0)
   const count = focus === null ? slots.length : Math.min(11, slots.length)
   const first = focus === null ? 0 : clamp(Math.round((focus - detail.startMs) / base) - Math.floor(count / 2), 0, slots.length - count)
   const start = detail.startMs + base * first
@@ -60,8 +66,8 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
   ctx.textAlign = 'right'
   ctx.fillStyle = palette.axis
   ctx.fillText(zone.label, width - 3, height - 9)
-  // Draw contiguous gaps as a single band. Keep both levels visible even if
-  // almost the entire observed interval is missing from the quote stream.
+  // Draw contiguous gaps as a single band, even if almost the entire
+  // observed interval is missing from the quote stream.
   for (let i = first; i < first + count; i++) {
     const slot = slots[i]
     if (slotBar(slot)) continue
@@ -79,23 +85,29 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
     ctx.fillRect(left, bottom - 3, extent, 3)
     i = last
   }
-  const upperY = y(detail.upper)
-  const lowerY = y(detail.lower)
-  const offset = Math.max(0, (17 - (lowerY - upperY)) / 2)
-  const open = (detail.seen ?? detail.now).bar?.open
-  if (open !== undefined) {
-    const openY = y(open)
-    line(ctx, 0, openY, w, openY, '#d4dce8')
-    if (Math.min(openY - upperY, lowerY - openY) >= 16) {
-      ctx.fillStyle = palette.axis
-      ctx.fillText(fmt(open), width - 3, openY)
+  if (showLevelComparison) {
+    const upperY = y(detail.upper)
+    const lowerY = y(detail.lower)
+    const offset = Math.max(0, (17 - (lowerY - upperY)) / 2)
+    const open = (detail.seen ?? detail.now).bar?.open
+    if (open !== undefined) {
+      const openY = y(open)
+      line(ctx, 0, openY, w, openY, '#d4dce8')
+      if (Math.min(openY - upperY, lowerY - openY) >= 16) {
+        ctx.fillStyle = palette.axis
+        ctx.fillText(fmt(open), width - 3, openY)
+      }
     }
-  }
-  for (const side of sides) {
-    const py = y(detail[side])
-    line(ctx, 0, py, w, py, palette[side], [5, 4])
-    ctx.fillStyle = palette[side]
-    ctx.fillText(fmt(detail[side]), width - 3, py + (side === 'upper' ? -offset : offset))
+    for (const side of sides) {
+      const py = y(detail[side])
+      line(ctx, 0, py, w, py, palette[side], [5, 4])
+      ctx.fillStyle = palette[side]
+      ctx.fillText(fmt(detail[side]), width - 3, py + (side === 'upper' ? -offset : offset))
+    }
+  } else if (range) {
+    ctx.fillStyle = palette.axis
+    ctx.fillText(fmt(high), width - 3, y(high))
+    if (y(low) - y(high) >= 16) ctx.fillText(fmt(low), width - 3, y(low))
   }
   ctx.save()
   ctx.beginPath()
@@ -127,6 +139,7 @@ export function drawStrip(canvas: HTMLCanvasElement, dpr: number, detail: Detail
   }
   ctx.restore()
 
+  if (!showLevelComparison) return
   for (const side of sides) {
     const hit = inspection[side]
     if (typeof hit === 'string' || hit.observedMs < start || hit.observedMs >= end) continue

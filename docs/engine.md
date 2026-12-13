@@ -44,6 +44,7 @@ declare function init(host: HTMLElement, options: {
   onResync?(): void
   onDestroy?(): void
   quoteStream?: boolean
+  showLevelComparison?: boolean
   utcOffsetMinutes?: UtcOffset
   onUtcOffsetChange?(offset: UtcOffset): void
 }): {
@@ -186,7 +187,9 @@ Keep one symbol per chart. For each supported duration `D`, group starts by `flo
 
 **Latest change.** Each affected retained candle keeps its most recently accepted difference, including unpinned candles. The record contains before and after values, the affected minute or finer slot, and the parent comparison. A new slot records newly closed observations. A missing observation filled later is a backfill. A change to overlapping observations can be received via stream or first seen during recovery. Multiple simultaneous differences use a count and the earliest affected UTC slot as a representative. This says nothing about their arrival order. Historical price changes are history refreshes. Live evidence taking precedence over history is a source change. Stale-only refreshes, duplicate deliveries, rejected snapshots and invalid handles add no revision. Initial data establishes a baseline.
 
-**Which came first?** Selecting a closed candle and setting two prices invokes `chart.inspect(startMs, upper, lower)`, returning a copied `Inspection`. Require tick-aligned `lower < open < upper` when selecting the interval. Flag an observed open preceded by missing slots as provisional. A gap remains inspectable even when there is no price for a level comparison.
+**Inspector display.** The BTC/USD demo sets `showLevelComparison: false`. A closed candle built from live observations shows coverage, observed prices and gaps. Pinning lets the viewer compare the original observations with later corrections. The option controls the two-price inputs, result and markers in the inspector. It defaults to `true` and leaves `chart.inspect()`, pins and breakout analysis available in either mode.
+
+**Two-price comparison.** Call `chart.inspect(startMs, upper, lower)` on a closed candle with underlying observations to get a copied `Inspection`. Require tick-aligned `lower < open < upper` when selecting the interval. Flag an observed open preceded by missing slots as provisional. A gap remains inspectable even when there is no price for a level comparison.
 
 Record the first observed slot with `high ≥ upper` and the first with `low ≤ lower`. A gap before either observation makes that hit's first time unproven. A gap before the earliest hit makes order unknown. Otherwise two hits in one indivisible slot have unknown order. A later gap preserves a proved first hit. With no observation, report no hit only under complete coverage. If both levels have no observations, return `neither` with complete coverage and `unknown` otherwise. Verified empty slots cannot hit a level.
 

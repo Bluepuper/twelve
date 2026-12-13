@@ -9,6 +9,16 @@ const initialEvents = 100
 const capitalize = (s: string) => s[0].toUpperCase() + s.slice(1)
 const sameBar = (a: Bar | null, b: Bar | null) => fields.every(key => a?.[key] === b?.[key])
 type Item = { time: number, kind: string, text: string, rank?: string, extra?: string }
+type LevelPanel = {
+  answer: HTMLElement
+  firstTime: HTMLElement
+  comparison: HTMLElement
+  reason: HTMLElement
+  levels: HTMLInputElement[]
+  restore: HTMLButtonElement
+  error: HTMLElement
+}
+type Recording = { coverage: HTMLElement, prices: HTMLElement, note: HTMLElement }
 
 function outcome(order: Inspection, base: number, quotes: boolean, zone: ChartTime) {
   const answer = quotes
@@ -51,10 +61,11 @@ function latestText(change: CandleChange, parent: number, tick: number, quotes: 
     parentResult, source !== action && source].filter(Boolean).join(' · ')
 }
 
-function items(detail: Detail, source: Evidence, base: number, tick: number, quotes: boolean, zone: ChartTime): Item[] {
+function items(detail: Detail, source: Evidence, base: number, tick: number, quotes: boolean, zone: ChartTime,
+  showLevelComparison: boolean): Item[] {
   const list: Item[] = []
   const time = (t: number) => zone.clock(t, true, base % 1000 !== 0)
-  for (const side of sides) {
+  for (const side of showLevelComparison ? sides : []) {
     const hit = source.inspection[side]
     if (typeof hit === 'string') continue
     list.push({
@@ -108,14 +119,10 @@ export class Inspector {
   private readonly pin: HTMLButtonElement
   private readonly seen: HTMLButtonElement
   private readonly now: HTMLButtonElement
+  private readonly versions: HTMLElement
   private readonly summary: HTMLElement
-  private readonly answer: HTMLElement
-  private readonly firstTime: HTMLElement
-  private readonly comparison: HTMLElement
-  private readonly reason: HTMLElement
-  private readonly levels: HTMLInputElement[]
-  private readonly restore: HTMLButtonElement
-  private readonly error: HTMLElement
+  private readonly levelPanel?: LevelPanel
+  private readonly recording?: Recording
   private readonly strip: HTMLCanvasElement
   private readonly list: HTMLElement
   private readonly more: HTMLButtonElement
@@ -126,6 +133,7 @@ export class Inspector {
   private detail: Detail | null = null
   private displayedLevels: { upper: number, lower: number } | null = null
   private asSeen = false
+  private singleSlot = false
   private focusMs: number | null = null
   private listItems: Item[] = []
   private eventLimit = initialEvents
@@ -137,8 +145,9 @@ export class Inspector {
   private zone!: ChartTime
 
   constructor(root: HTMLElement, private state: ChartState, signal: AbortSignal, private request: () => void,
-    private quotes = false) {
+    private quotes = false, showLevelComparison = true) {
     const host = this.host = el(root, 'section', 'wc-inspector')
+    if (!showLevelComparison) host.classList.add('wc-observations')
     host.setAttribute('aria-label', 'Candle inspector')
     this.info = el(host, 'div', 'wc-candle-info')
     this.bounds = el(this.info, 'strong', 'wc-candle-bounds')
@@ -170,7 +179,7 @@ export class Inspector {
     }, { signal })
     this.summary = el(head, 'div', 'wc-changes-summary')
     this.summary.setAttribute('role', 'status')
-    const versions = el(head, 'div', 'wc-segment wc-versions')
+    const versions = this.versions = el(head, 'div', 'wc-segment wc-versions')
     versions.setAttribute('role', 'group')
     versions.setAttribute('aria-label', 'Evidence version')
     this.seen = button(versions, 'seen', 'As seen')
@@ -182,39 +191,18 @@ export class Inspector {
       }, { signal })
     }
     const content = el(this.sheet, 'div', 'wc-content')
-    const settings = el(content, 'div', 'wc-results')
-    const live = el(settings, 'div', 'wc-outcome')
-    live.setAttribute('role', 'status')
-    live.setAttribute('aria-atomic', 'true')
-    el(live, 'div', 'wc-question', 'Which came first?')
-    this.answer = el(live, 'h2', 'wc-answer')
-    this.firstTime = el(live, 'div', 'wc-first-time')
-    this.comparison = el(live, 'div', 'wc-comparison')
-    this.reason = el(live, 'div', 'wc-reason')
-    const controls = el(settings, 'div', 'wc-controls')
-    this.levels = sides.map(side => {
-      const label = el(controls, 'label', 'wc-level wc-' + side)
-      el(label, 'span', '', capitalize(side))
-      const input = el(label, 'input')
-      input.type = 'number'
-      input.inputMode = 'decimal'
-      input.dataset.level = side
-      input.setAttribute('aria-label', capitalize(side) + ' level')
-      input.addEventListener('change', this.commit, { signal })
-      input.addEventListener('keydown', event => {
-        if (event.key === 'Enter') { event.preventDefault(); this.commit() }
-        if (event.key === 'Escape') this.resetInputs()
-      }, { signal })
-      return input
-    })
-    this.restore = button(settings, 'restore', 'Restore levels')
-    this.restore.addEventListener('click', () => {
-      state.restoreLevels()
-      this.resetInputs()
-    }, { signal })
-    this.error = el(settings, 'div', 'wc-error')
-    this.error.setAttribute('role', 'alert')
+    if (showLevelComparison) this.levelPanel = this.createLevelPanel(content, signal)
     const plot = el(content, 'div', 'wc-evidence')
+    if (!showLevelComparison) {
+      const row = el(plot, 'div', 'wc-recording')
+      row.setAttribute('role', 'status')
+      row.setAttribute('aria-atomic', 'true')
+      this.recording = {
+        coverage: el(row, 'strong', 'wc-recording-coverage'),
+        prices: el(row, 'span', 'wc-recording-prices'),
+        note: el(row, 'span', 'wc-recording-note'),
+      }
+    }
     this.strip = el(plot, 'canvas', 'wc-strip')
     this.strip.setAttribute('role', 'img')
     this.focus = el(plot, 'div', 'wc-focus')
@@ -231,7 +219,8 @@ export class Inspector {
     this.extra = el(plot, 'div', 'wc-extra')
     this.list = el(plot, 'div', 'wc-events')
     this.list.setAttribute('role', 'group')
-    this.list.setAttribute('aria-label', 'Observations in time order. Choose one to focus.')
+    this.list.setAttribute('aria-label', showLevelComparison ? 'Observations in time order. Choose one to focus.'
+      : 'Gaps and changes. Choose one to focus.')
     this.more = button(this.list, 'more-events', '')
     this.more.addEventListener('click', () => {
       const firstNew = this.eventLimit
@@ -248,22 +237,61 @@ export class Inspector {
     }, { signal })
   }
 
+  private createLevelPanel(content: HTMLElement, signal: AbortSignal): LevelPanel {
+    const settings = el(content, 'div', 'wc-results')
+    const live = el(settings, 'div', 'wc-outcome')
+    live.setAttribute('role', 'status')
+    live.setAttribute('aria-atomic', 'true')
+    el(live, 'div', 'wc-question', this.quotes
+      ? 'Which price level was seen first?' : 'Which price level was reached first?')
+    const answer = el(live, 'h2', 'wc-answer')
+    const firstTime = el(live, 'div', 'wc-first-time')
+    const comparison = el(live, 'div', 'wc-comparison')
+    const reason = el(live, 'div', 'wc-reason')
+    const controls = el(settings, 'div', 'wc-controls')
+    const levels = sides.map(side => {
+      const label = el(controls, 'label', 'wc-level wc-' + side)
+      el(label, 'span', '', capitalize(side))
+      const input = el(label, 'input')
+      input.type = 'number'
+      input.inputMode = 'decimal'
+      input.dataset.level = side
+      input.setAttribute('aria-label', capitalize(side) + ' level')
+      input.addEventListener('change', this.commit, { signal })
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') { event.preventDefault(); this.commit() }
+        if (event.key === 'Escape') this.resetInputs()
+      }, { signal })
+      return input
+    })
+    const restore = button(settings, 'restore', 'Restore levels')
+    restore.addEventListener('click', () => {
+      this.state.restoreLevels()
+      this.resetInputs()
+    }, { signal })
+    const error = el(settings, 'div', 'wc-error')
+    error.setAttribute('role', 'alert')
+    return { answer, firstTime, comparison, reason, levels, restore, error }
+  }
+
   private commit = () => {
+    if (!this.levelPanel) return
+    const { levels, error } = this.levelPanel
     try {
-      this.state.setLevels(this.levels[0].valueAsNumber, this.levels[1].valueAsNumber)
+      this.state.setLevels(levels[0].valueAsNumber, levels[1].valueAsNumber)
       this.resetInputs()
     } catch (err) {
       if (!(err instanceof RangeError)) throw err
-      setText(this.error, err.message)
-      for (const input of this.levels) input.setAttribute('aria-invalid', 'true')
+      setText(error, err.message)
+      for (const input of levels) input.setAttribute('aria-invalid', 'true')
     }
   }
 
   private resetInputs(): void {
     const detail = this.state.detail
-    if (!detail || !this.state.series) return
+    if (!detail || !this.state.series || !this.levelPanel) return
     const tick = this.state.series.tickSize
-    this.levels.forEach((input, i) => {
+    this.levelPanel.levels.forEach((input, i) => {
       input.step = String(tick)
       input.value = price(detail[sides[i]], tick)
       input.removeAttribute('aria-invalid')
@@ -271,20 +299,24 @@ export class Inspector {
     // Record what was actually committed. A later animation frame for this
     // edit must not overwrite typing that has already started in the other field.
     this.displayedLevels = { upper: detail.upper, lower: detail.lower }
-    setText(this.error, '')
+    setText(this.levelPanel.error, '')
   }
 
   private updateText(detail: Detail, source: Evidence, base: number, tick: number): void {
-    const { seen, upper, lower, changes } = detail
+    const { seen, changes } = detail
     const pinned = !!seen
-    const { inspection: order } = source
-    const resolution = duration(base)
-    const span = detail.endMs - detail.startMs
-    setText(this.title, this.zone.clock(detail.startMs, span < 60_000) + ' ' + this.zone.label)
-    setText(this.interval, duration(span) + ' candle · ' + resolution + (span === base ? ' bar' : ' bars'))
+    if (this.recording && this.quotes) {
+      setText(this.title, 'Recorded quotes')
+    } else {
+      const span = detail.endMs - detail.startMs
+      setText(this.title, this.zone.clock(detail.startMs, span < 60_000) + ' ' + this.zone.label)
+      setText(this.interval, duration(span) + ' candle · ' + duration(base) + (span === base ? ' bar' : ' bars'))
+    }
     setText(this.pin, pinned ? 'Release candle' : 'Pin')
-    this.pin.title = pinned ? 'Release this pin' : 'Save these levels and observations'
+    this.pin.title = pinned ? 'Release this pin' : this.levelPanel ? 'Save these levels and observations'
+      : 'Save these ' + (this.quotes ? 'quotes' : 'observations') + ' to compare with later updates'
     pressed(this.pin, pinned)
+    this.versions.hidden = !!this.recording && !pinned
     pressed(this.seen, this.asSeen)
     pressed(this.now, !this.asSeen)
     this.seen.disabled = !pinned
@@ -293,17 +325,66 @@ export class Inspector {
     this.summary.dataset.changed = String(changes.length > 0)
     if (seen && changes.length) {
       const unit = base === 1000 ? 'second' : 'bar'
-      const was = outcome(seen.inspection, base, this.quotes, this.zone).answer
-      const now = outcome(detail.now.inspection, base, this.quotes, this.zone).answer
+      const was = this.levelPanel && outcome(seen.inspection, base, this.quotes, this.zone).answer
+      const now = this.levelPanel && outcome(detail.now.inspection, base, this.quotes, this.zone).answer
       setText(this.summary, changes.length + ' changed ' + unit + (changes.length === 1 ? '' : 's') +
         (this.quotes ? ' · OHLC and quote count ' : ' · OHLCV ') +
         (sameBar(seen.bar, detail.now.bar) ? 'unchanged' : 'changed') +
         (was !== now ? ' · ' + was + ' → ' + now : ''))
     } else setText(this.summary, pinned ? 'No changes since pinning' : '')
+    this.listItems = items(detail, source, base, tick, this.quotes, this.zone, !!this.levelPanel)
+    this.renderEvents()
+    if (this.recording) this.updateRecording(this.recording, detail, source, base, tick)
+    if (this.levelPanel) this.updateLevels(this.levelPanel, detail, source, base)
+  }
+
+  private updateRecording(row: Recording, detail: Detail, source: Evidence, base: number, tick: number): void {
+    // Multiple quotes can share a timestamp. Count each priced interval once,
+    // independently of both the quote total and the displayed minute history.
+    const { slots, bar } = source
+    const other = this.asSeen ? detail.now : detail.seen
+    let priced = 0
+    let firstMs: number | undefined
+    let positions = 0
+    for (const [i, slot] of slots.entries()) {
+      if (slotBar(slot)) {
+        firstMs ??= slot.startMs
+        priced++
+        positions++
+      } else if (other && slotBar(other.slots[i])) positions++
+    }
+    // A single timestamp has no price sequence to plot. Keep the same
+    // layout across versions, including when a correction adds a new slot.
+    this.singleSlot = positions <= 1
+    setText(this.full, this.singleSlot ? 'Close detail' : 'Full interval')
+    const unit = base === 1000 ? 'second' : duration(base) + ' bar'
+    const coverage = priced + ' of ' + slots.length + ' ' + unit + (slots.length === 1 ? '' : 's') +
+      (this.quotes ? ' with quotes' : ' with prices')
+    const total = bar && (this.quotes ? bar.volume + (bar.volume === 1 ? ' quote' : ' quotes') : 'Volume ' + bar.volume)
+    const prices = bar ? total + ' · High ' + price(bar.high, tick) + ' · Low ' + price(bar.low, tick) : 'No prices recorded'
+    let note = ''
+    if (firstMs !== undefined) {
+      const time = this.zone.clock(firstMs, true, base % 1000 !== 0) + ' ' + this.zone.label
+      if (this.quotes && base === 1000 && priced === 1 && bar) {
+        note = bar.volume === 1 ? 'One quote recorded at ' + time + '.'
+          : 'All ' + bar.volume + ' quotes share one timestamp, ' + time + '.'
+      } else if (source.inspection.provisionalOpen) note = 'Prices before ' + time + ' are unknown.'
+    }
+    setText(row.coverage, coverage)
+    setText(row.prices, prices)
+    setText(row.note, note)
+    row.note.hidden = !note
+    this.strip.setAttribute('aria-label', coverage + '. ' + prices + '.')
+  }
+
+  private updateLevels(panel: LevelPanel, detail: Detail, source: Evidence, base: number): void {
+    const { seen, upper, lower, changes } = detail
+    const { inspection: order } = source
+    const resolution = duration(base)
     const { answer, time } = outcome(order, base, this.quotes, this.zone)
-    this.answer.dataset.first = order.first
-    setText(this.answer, answer)
-    setText(this.firstTime, time && time + ' ' + this.zone.label)
+    panel.answer.dataset.first = order.first
+    setText(panel.answer, answer)
+    setText(panel.firstTime, time && time + ' ' + this.zone.label)
     // Describe the other version at the same levels, including edits after pinning.
     let comparison = ''
     if (seen && changes.length) {
@@ -312,7 +393,7 @@ export class Inspector {
         comparison = (this.asSeen ? 'Now' : 'As seen') + ' · ' + other.answer + (other.time && ' at ' + other.time)
       }
     }
-    setText(this.comparison, comparison)
+    setText(panel.comparison, comparison)
     const reasons: string[] = []
     if (order.first === 'unknown') reasons.push(order.reason === 'same-slot'
       ? 'Both levels first appear in the same ' + (base === 1000 ? 'second.' : resolution + ' bar.')
@@ -325,12 +406,10 @@ export class Inspector {
       if (order[side] === 'unknown' && order.first !== 'unknown') reasons.push(capitalize(side) + ' touch unknown due to a gap.')
     }
     if (this.quotes) reasons.push('Received quotes only. Market coverage is unverified.')
-    setText(this.reason, reasons.join(' '))
-    this.restore.hidden = !pinned || (upper === detail.originalUpper && lower === detail.originalLower)
+    setText(panel.reason, reasons.join(' '))
+    panel.restore.hidden = !seen || (upper === detail.originalUpper && lower === detail.originalLower)
     if (!this.detail || this.detail.startMs !== detail.startMs || this.detail.endMs !== detail.endMs ||
       this.displayedLevels?.upper !== upper || this.displayedLevels.lower !== lower) this.resetInputs()
-    this.listItems = items(detail, source, base, tick, this.quotes, this.zone)
-    this.renderEvents()
     this.strip.setAttribute('aria-label', resolution + (this.quotes ? ' received quotes. ' : ' source bars. ') + answer + '. ' +
       this.listItems.filter(item => item.rank).map(item => item.text).join('. '))
   }
@@ -381,23 +460,29 @@ export class Inspector {
     const historical = source === 'history' || source === 'mixed'
     const detail = hover ? null : this.state.detail
     const overlap = historical && !!detail
+    const recorded = this.recording && this.quotes && source === 'live' && !candle.forming && bar &&
+      detail?.startMs === startMs && detail.endMs === endMs
     const evidence = this.quotes ? 'quotes' : 'observations'
-    const order = overlap ? 'Order uses ' + (detail.seen ? 'pinned ' : 'received ') + evidence + '.'
-      : historical ? 'No second-level evidence.' : ''
+    const context = !overlap ? (historical ? 'No second-level evidence.' : '')
+      : this.levelPanel ? 'Order uses ' + (detail.seen ? 'pinned ' : 'received ') + evidence + '.'
+      : (detail.seen ? 'Pinned ' : 'Received ') + evidence + ' shown separately.'
     const seconds = endMs - startMs < 60_000
     const base = this.state.series!.baseMs
     const unit = !seconds ? 'minute' : base === 1000 ? 'second' : duration(base) + ' bar'
     const count = c.expected ? c.priced + ' of ' + c.expected + ' ' + unit + (c.expected === 1 ? '' : 's') + ' with prices' : ''
     setText(this.bounds, (hover ? 'Hover · ' : '') +
       this.zone.interval(startMs, endMs, this.quotes ? this.state.displayFrontierMs! : undefined))
-    setText(this.coverage, [candle.forming ? 'Forming' : 'Closed', count, coverageNotes(c)].filter(Boolean).join(' · '))
+    const status = recorded && !c.missing && !c.empty && !c.expired
+      ? ['Closed', c.partial && 'Sparse quotes']
+      : [candle.forming ? 'Forming' : 'Closed', count, coverageNotes(c)]
+    setText(this.coverage, status.filter(Boolean).join(' · '))
     const fields = bar ? ['O', 'H', 'L', 'C'].map((key, i) =>
       key + ' ' + price([bar.open, bar.high, bar.low, bar.close][i], tick)).join('  ') : 'No prices'
     const prices = overlap ? (source === 'history' ? 'Published OHLC' : 'Published and observed OHLC') : type
     const total = overlap && this.quotes && source === 'history' ? 'No quote count in history'
       : volumeText(volume, seconds ? 0 : c.expected)
-    setText(this.prices, fields + ' · ' + total)
-    setText(this.sourceText, [prices, candle.stale && 'Stale history', order].filter(Boolean).join(' · '))
+    setText(this.prices, recorded ? fields : fields + ' · ' + total)
+    setText(this.sourceText, [prices, candle.stale && 'Stale history', context].filter(Boolean).join(' · '))
 
     // The displayed price history and a previously pinned strip can change
     // independently. Ordinary live candles need just one change record.
@@ -426,6 +511,8 @@ export class Inspector {
         setText(this.hint, this.state.minuteFrontierMs !== null
           ? 'Minute history has no second-level evidence. Choose 1m or longer to view it.'
           : 'Waiting for observed seconds.')
+      } else if (this.recording) {
+        setText(this.hint, 'Select a candle to inspect its prices and coverage.')
       } else if (history) {
         setText(this.hint, 'Historical minutes have no second-level evidence.')
       } else if (this.quotes) {
@@ -446,6 +533,14 @@ export class Inspector {
       }
       return
     }
+    if (this.recording && this.quotes) {
+      // The bounds above follow hover. Only repeat the selected interval
+      // when the user is previewing a different candle.
+      const qualifier = hover || !selected
+        ? zone.interval(detail.startMs, detail.endMs, this.state.displayFrontierMs ?? undefined) : ''
+      setText(this.interval, qualifier)
+      if (this.interval.hidden !== !qualifier) this.interval.hidden = !qualifier
+    }
     this.pin.disabled = !detail.seen && !this.state.canPin
     const { baseMs: base, tickSize: tick } = this.state.series!
     if (!detail.seen || !this.detail?.seen) this.asSeen = false
@@ -463,6 +558,11 @@ export class Inspector {
     }
     this.detail = detail
     this.source = source
+    const hideStrip = this.singleSlot && this.focusMs === null
+    if (this.strip.hidden !== hideStrip) {
+      this.strip.hidden = hideStrip
+      if (hideStrip) this.strip.width = this.strip.height = 0
+    }
     const rect = this.strip.getBoundingClientRect()
     if (!this.dirty && this.width === rect.width && this.height === rect.height && dpr === this.ratio) return
     this.width = rect.width
@@ -473,7 +573,7 @@ export class Inspector {
     setText(this.focused, this.focusMs !== null ? 'Focused on ' + zone.clock(this.focusMs, true, base % 1000 !== 0) + ' ' + zone.label : '')
     setText(this.extra, this.listItems.find(item => item.time === this.focusMs && item.extra)?.extra ?? '')
     for (const btn of this.list.querySelectorAll<HTMLButtonElement>('[data-event-ms]')) pressed(btn, Number(btn.dataset.eventMs) === this.focusMs)
-    drawStrip(this.strip, dpr, detail, source, base, tick, this.focusMs, zone)
+    if (!hideStrip) drawStrip(this.strip, dpr, detail, source, base, tick, this.focusMs, zone, !!this.levelPanel)
   }
 
   dispose(): void {

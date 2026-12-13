@@ -101,7 +101,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakou
   }
 
   const plot = new Plot(main, picker.control, quotes)
-  const inspector = new Inspector(root, state, signal, request, quotes)
+  const inspector = new Inspector(root, state, signal, request, quotes, options.showLevelComparison)
   const gestures = new Gestures(plot, state, signal, request, select, announce)
   const ranges = new RangePanel(stage, toolbar, state, gestures, signal, clearRange, announce)
   const live = button(toolbar, 'go-live', 'Go live')
