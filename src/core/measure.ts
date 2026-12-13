@@ -19,9 +19,9 @@ function counts(expected: number): Coverage {
   return { expected, priced: 0, empty: 0, missing: 0, partial: 0, expired: 0, forming: 0, history: 0, live: 0 }
 }
 
-/** Candle reads visit at most 240 cached minutes. Only a fixed measurement
- * requests the extra pass over endpoint evidence, and excludes forming prices. */
-function summarize(data: Data, start: number, end: number, quotes: boolean, earliest: number, visit?: Visit,
+/** Ordinary candle reads visit at most 240 cached minutes. Range and magnifier
+ * visitors receive closed prices only and can check finer endpoint evidence. */
+export function summarizeMinutes(data: Data, start: number, end: number, quotes: boolean, earliest: number, visit?: Visit,
   preview?: QuotePreview) {
   const expected = MINUTE % data.series.baseMs === 0 ? (end - start) / MINUTE : 0
   const coverage = counts(expected)
@@ -105,7 +105,7 @@ export function readCandle(data: Data, startMs: number, duration: number, quotes
   if (!bucket) return null
   const endMs = startMs + duration
   const { coverage, volume, stale } = duration < MINUTE ? summarizeSlots(data, bucket, endMs, quotes, preview)
-    : summarize(data, startMs, endMs, quotes, earliest, undefined, preview)
+    : summarizeMinutes(data, startMs, endMs, quotes, earliest, undefined, preview)
   if (!coverage.expected) {
     // A coarse source cannot establish which individual minutes have prices.
     volume.value = bucket.bar?.volume ?? (bucket.state === 'complete' ? 0 : null)
@@ -215,7 +215,7 @@ export function measure(data: Data, startMs: number, endMs: number, quotes: bool
     if (last?.kind === kind && last.endMs === startMs) last.endMs = endMs
     else gaps.push({ startMs, endMs, kind })
   }
-  const result = summarize(data, startMs, endMs, quotes, earliest, (t, minute, kind, expiredStart, expiredEnd) => {
+  const result = summarizeMinutes(data, startMs, endMs, quotes, earliest, (t, minute, kind, expiredStart, expiredEnd) => {
     const next = t + MINUTE
     if (expiredStart > t) addGap(t, expiredStart, 'missing')
     if (expiredEnd > t) addGap(expiredStart, expiredEnd, 'expired')

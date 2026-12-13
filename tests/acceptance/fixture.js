@@ -6,16 +6,21 @@ import { FOCUS, MINUTE, SECOND, SERIES, TIE, correction, minute } from '../fixtu
 
 const BREAKOUT_START = FOCUS - 42 * MINUTE
 
-export async function mountBreakout() {
-  const replay = createReplay().snapshot()
-  const pinStart = BREAKOUT_START - 2 * MINUTE
-  const slots = replay.slots.filter(slot => slot.startMs >= pinStart)
+function minuteBars(slots) {
   const bars = []
   for (let i = 0; i < slots.length; i += MINUTE / SECOND) {
     const minute = slots.slice(i, i + MINUTE / SECOND)
     bars.push({ startMs: minute[0].startMs, open: minute[0].open, close: minute.at(-1).close,
       high: Math.max(...minute.map(slot => slot.high)), low: Math.min(...minute.map(slot => slot.low)) })
   }
+  return bars
+}
+
+export async function mountBreakout() {
+  const replay = createReplay().snapshot()
+  const pinStart = BREAKOUT_START - 2 * MINUTE
+  const slots = replay.slots.filter(slot => slot.startMs >= pinStart)
+  const bars = minuteBars(slots)
   let metrics
   const chart = init(document.querySelector('main'), { timeframeMs: 15 * MINUTE, onDraw(m) { metrics = m } })
   const input = chart.setSeries(SERIES)
@@ -56,6 +61,44 @@ export async function mountBreakout() {
 }
 
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+
+export async function mountMagnifier() {
+  const replay = createReplay().snapshot()
+  const pinStart = BREAKOUT_START - MINUTE
+  const endOfSeconds = BREAKOUT_START + MINUTE
+  const history = { symbol: SERIES.symbol, bars: minuteBars(replay.slots), stale: false }
+  // Keep the pin's seconds and a single minute of recorded evidence inside
+  // the range. Published minutes own the remaining prices.
+  const snapshot = { ...replay, fromMs: pinStart, closedBeforeMs: endOfSeconds,
+    slots: replay.slots.filter(slot => slot.startMs >= pinStart && slot.startMs < endOfSeconds)
+      .map(slot => slot.startMs === BREAKOUT_START + 5 * SECOND ? { startMs: slot.startMs, missing: true } : slot) }
+  let metrics
+  const chart = init(document.querySelector('main'), { timeframeMs: MINUTE, quoteStream: true, onDraw(m) { metrics = m } })
+  const input = chart.setSeries(SERIES)
+  if (!input.setMinutes(history) || !input.setHistory(snapshot)) throw new Error('Magnifier fixture rejected')
+  chart.inspect(pinStart, 99.25, 98.9)
+  chart.pin()
+  chart.setTimeframe(15 * MINUTE)
+  chart.setRange(BREAKOUT_START, replay.closedBeforeMs)
+  chart.setBreakout(100.60)
+  async function read() {
+    await frame()
+    await frame()
+    return { ...metrics }
+  }
+  await read()
+  return {
+    read,
+    async removeMinute(startMs) {
+      const accepted = input.setMinutes({ ...history, bars: history.bars.filter(bar => bar.startMs !== startMs) })
+      return { accepted, metrics: await read() }
+    },
+    async previewAt(timestampMs) {
+      const accepted = input.previewQuote({ timestampMs, price: 100.20 })
+      return { accepted, metrics: await read() }
+    },
+  }
+}
 
 // Observe the real Canvas calls on these two surfaces only. Retain one frame's
 // labels and marker geometry. No changes to chart code or production globals.

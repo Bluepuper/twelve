@@ -2,12 +2,13 @@ import { breakout } from './breakout.js'
 import { capture, captureSnapshot, Changes, observationChange } from './changes.js'
 import { Data, DAY, DURATIONS, priceFromTicks, ticks, validSeries, type Update } from './data.js'
 import { copyInspection, readEvidence, reevaluate, refresh, validateLevels } from './inspections.js'
+import { magnify, recordedSeconds } from './magnifier.js'
 import { boundary, copyRange, measure, MINUTE, readCandle } from './measure.js'
 import { QuotePreview } from './quote-preview.js'
 import { clampView, groupStart, zoomView } from './scales.js'
 import type {
   BreakoutDirection, BreakoutSummary, Bucket, CandleSummary, ChartOptions, Detail, Inspection, Range, RangeReason, RangeSummary,
-  QuoteInput, Series, Status, Viewport,
+  MagnifiedCandle, MagnifiedSecond, QuoteInput, Series, Status, Viewport,
 } from './types.js'
 
 function validateTimeframe(ms: number, series: Series | null): void {
@@ -437,6 +438,14 @@ export class ChartState {
     if (!this.#data) return null
     return readCandle(this.#data, startMs, this.#timeframeMs, !!this.#options.quoteStream, this.#earliestMs,
       this.receiptTime ? null : this.#changes.get(startMs, this.#timeframeMs), this.#preview)
+  }
+
+  magnifyAt(startMs: number): MagnifiedCandle | null {
+    return this.#data && magnify(this.#data, startMs, this.#earliestMs, this.#breakout)
+  }
+
+  recordedSecondsAt(startMs: number): MagnifiedSecond[] | null {
+    return this.#data && recordedSeconds(this.#data, startMs)
   }
 
   selectCandle(startMs: number): void {

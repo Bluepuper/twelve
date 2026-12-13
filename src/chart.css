@@ -890,3 +890,122 @@
   .wc-breakout-switch::after { background: ButtonText; border-color: ButtonText; forced-color-adjust: none; }
   .wc-breakout-metrics > div:nth-child(2) .wc-breakout-marker { background: CanvasText; forced-color-adjust: none; }
 }
+
+/* The magnifier floats over its chart. Its coordinates never change the
+   dimensions of the main plot or the placement of the inspector. */
+.wc-chart { position: relative; }
+.wc-chart [data-action=magnify] {
+  justify-self: start;
+  background: var(--wc-active);
+  color: var(--wc-blue-text);
+  padding-inline: 12px;
+  font-size: 12px;
+}
+.wc-chart [data-action=magnify]::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid;
+  border-radius: 50%;
+  box-shadow: 6px 0 0 -5px, 7px 0 0 -5px, 8px 0 0 -5px, 9px 0 0 -5px;
+  transform: translate(-2px, -1px) rotate(45deg);
+}
+.wc-chart [data-action=magnify]:hover { background: #dce8ff; }
+.wc-magnifier {
+  position: absolute;
+  z-index: 2;
+  width: min(412px, 100% - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 9px 14px 12px;
+  background: #fff;
+  border: 1px solid #cfdaf0;
+  border-radius: 15px;
+  box-shadow: 0 16px 44px #152d5929, 0 3px 10px #152d5914;
+  font-size: 12px;
+  color: var(--wc-muted);
+  overflow-wrap: anywhere;
+}
+.wc-magnifier-head, .wc-magnifier-reading { display: flex; align-items: center; gap: 4px; }
+.wc-magnifier-head { margin-bottom: 10px; }
+.wc-magnifier-head > div, .wc-magnifier-time { margin-right: auto; }
+.wc-magnifier-bounds, .wc-magnifier-time { font-size: 15px; letter-spacing: -.015em; color: var(--wc-ink); }
+.wc-magnifier-summary { margin-top: 1px; }
+.wc-chart .wc-magnifier-head .wc-btn {
+  width: 32px;
+  min-height: 32px;
+  border: 1px solid var(--wc-line);
+  border-radius: 8px;
+  padding: 0;
+}
+.wc-chart .wc-magnifier-head .wc-btn:disabled { opacity: .38; }
+.wc-magnifier-head :is([data-action=previous-candle], [data-action=next-candle])::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 1.6px 1.6px 0 0;
+  transform: rotate(45deg);
+  margin-right: 2px;
+}
+.wc-magnifier-head [data-action=previous-candle]::before { transform: rotate(-135deg); margin: 0 0 0 2px; }
+.wc-chart .wc-magnifier-head [data-action=close-magnifier] { font-size: 22px; font-weight: 400; border-color: transparent; }
+.wc-magnifier .wc-btn:hover:enabled { color: var(--wc-blue-text); background: var(--wc-active); }
+.wc-magnifier-plot {
+  height: clamp(132px, 17vh, 176px);
+  cursor: crosshair;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+.wc-chart .wc-magnifier-plot:focus-visible { outline: 2px solid var(--wc-blue); outline-offset: 2px; border-radius: 3px; }
+.wc-magnifier-breakout:not(:empty) {
+  margin-top: 8px;
+  padding: 5px 8px;
+  color: #6140a5;
+  background: #f5f1ff;
+  border-radius: 6px;
+  text-wrap: balance;
+  font-size: 12px;
+  font-weight: 600;
+}
+.wc-magnifier-reading { min-height: 34px; margin-top: 4px; }
+.wc-chart [data-action=magnifier-seconds] {
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: var(--wc-blue-text);
+  font-size: 12px;
+}
+.wc-chart [data-action=magnifier-seconds]::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+.wc-chart [data-action=magnifier-seconds][aria-pressed=true]::after { order: -1; transform: rotate(-135deg); }
+.wc-magnifier-prices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px 4px;
+  font-weight: 600;
+  color: var(--wc-ink);
+  font-size: 13px;
+}
+.wc-magnifier-prices span:empty { display: none; }
+.wc-magnifier-coverage { margin-top: 3px; min-height: 2lh; }
+@container (width < 410px) {
+  .wc-magnifier { padding: 8px 10px 10px; }
+  .wc-magnifier-head { gap: 2px; }
+  .wc-magnifier-bounds, .wc-magnifier-time { font-size: 14px; }
+  .wc-magnifier-prices, .wc-magnifier-summary { font-size: 11.5px; }
+}
+@container (width < 355px) {
+  .wc-magnifier-prices { grid-template-columns: repeat(2, minmax(0, 1fr)); font-size: 12px; }
+}
+@media (pointer: coarse) {
+  .wc-chart .wc-magnifier-head .wc-btn { width: 40px; min-height: 40px; }
+  .wc-chart [data-action=magnifier-seconds], .wc-magnifier-reading { min-height: 40px; }
+}

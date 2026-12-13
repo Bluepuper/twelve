@@ -6,6 +6,7 @@ import { timeZonePicker } from './browser/timezone.js'
 import { Plot, type Reading } from './browser/plot.js'
 import { Gestures } from './browser/gestures.js'
 import { Inspector } from './browser/inspector.js'
+import { Magnifier } from './browser/magnifier.js'
 import { RangePanel } from './browser/range.js'
 
 export type { Bar, BreakoutAttempt, BreakoutDirection, BreakoutSummary, CandleChange, CandleSummary, ChangeValue,
@@ -98,7 +99,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
   const main = el(primary, 'canvas', 'wc-main')
   main.tabIndex = 0
   main.setAttribute('role', 'application')
-  main.setAttribute('aria-label', 'Candlestick chart. Use arrows to explore, Enter to inspect, plus or minus to zoom, Page Up or Down to pan and End to go live.')
+  main.setAttribute('aria-label', 'Candlestick chart. Use arrows to explore, Enter to inspect, M to magnify a closed 15m candle, plus or minus to zoom, Page Up or Down to pan and End to go live.')
   const picker = timeZonePicker(primary, options, signal, request)
   const utc = new ChartTime()
   const keyboardReading = el(primary, 'div', 'wc-sr')
@@ -115,7 +116,8 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
 
   const plot = new Plot(main, picker.control, quotes)
   const inspector = new Inspector(root, state, signal, request, quotes, options.showLevelComparison)
-  const gestures = new Gestures(plot, state, signal, request, select, announce)
+  const magnifier = new Magnifier(root, main, inspector.magnify, state, quotes, signal, request)
+  const gestures = new Gestures(plot, state, magnifier, signal, request, select, announce)
   const ranges = new RangePanel(stage, toolbar, state, gestures, signal, clearRange, announce)
   const live = button(toolbar, 'go-live', 'Go live')
   live.addEventListener('click', goLive, { signal })
@@ -191,6 +193,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
     const different = previous?.symbol !== series.symbol || previous.baseMs !== series.baseMs || previous.tickSize !== series.tickSize
     const input = state.setSeries(series)
     if (different && !destroyed) {
+      magnifier.dispose()
       updateTimeframes()
       gestures.setRangeMode(false)
       gestures.reset()
@@ -205,6 +208,10 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
     ranges.resetLocation()
     const current = state.detail
     if (current?.seen) {
+      if (magnifier.offerPinned(start)) {
+        announce('')
+        return
+      }
       announce(start >= current.startMs && start < current.endMs ? '' : 'Release the pin to inspect another candle.')
       return
     }
@@ -244,7 +251,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
     setText(time, date + zone.clock(info.timeMs, (info.durationMs ?? state.timeframeMs) < 60_000) + ' ' + zone.label)
     setText(quality, info.status)
     quality.classList.toggle('wc-neutral', quotes && !['Incomplete', 'Stale history', 'Partial start'].includes(info.status))
-    const context = info.history ? [info.coverage, 'No second-level evidence'].filter(Boolean).join(' · ') : ''
+    const context = info.history ? [info.coverage, 'No second-level evidence in published OHLC'].filter(Boolean).join(' · ') : ''
     if (quality.title !== context) quality.title = context
     setText(pointerPrice, info.pointerPrice ? 'Pointer ' + info.pointerPrice : '')
     const b = info.bar
@@ -305,6 +312,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
     }
     const hovered = !rangeMode && gestures.mark && visible.info ? visible.info.timeMs : undefined
     inspector.render(dpr, zone, hovered, visible.info?.history, visible.partialStart)
+    magnifier.render(dpr)
     options.onDraw?.({
       ...visible.metrics, timeframeMs: tf, frontierMs: state.frontierMs, receiptTime: state.receiptTime,
       dpr, startTime, endTime: win.performance.now(),
@@ -346,6 +354,7 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithQuotes 
         controller.abort()
         observer.disconnect()
         gestures.reset()
+        magnifier.dispose()
         inspector.dispose()
         main.width = main.height = 0
         root.remove()

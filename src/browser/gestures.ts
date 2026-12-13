@@ -1,6 +1,7 @@
 import { timeX, xTime, yPrice } from '../core/index.js'
 import type { ChartState } from '../core/index.js'
 import type { LineHit } from './breakout-line.js'
+import type { Magnifier } from './magnifier.js'
 import type { Plot, PointerMark } from './plot.js'
 import { clamp } from './canvas.js'
 
@@ -12,7 +13,7 @@ export class Gestures {
   mark: PointerMark | null = null
   rangeMode = false
   private points = new Map<number, Point>()
-  private mode: 'pending' | 'drag' | 'pinch' | 'hold' | 'level' = 'pending'
+  private mode: 'pending' | 'drag' | 'pinch' | 'hold' | 'level' | 'magnify' = 'pending'
   private line: LineHit | null = null
   private start: Point = { x: 0, y: 0 }
   private longPress?: number
@@ -20,7 +21,7 @@ export class Gestures {
   private readonly win: Window
   private readonly canvas: HTMLCanvasElement
 
-  constructor(private plot: Plot, private state: ChartState, signal: AbortSignal,
+  constructor(private plot: Plot, private state: ChartState, private magnifier: Magnifier, signal: AbortSignal,
     private repaint: () => void, private select: (start: number) => void,
     private announce: (message: string) => void) {
     const canvas = this.canvas = plot.canvas
@@ -148,19 +149,22 @@ export class Gestures {
       this.clearMark()
       return
     }
-    if (this.rangeMode) {
+    const touch = event.pointerType === 'touch' || event.pointerType === 'pen'
+    if (this.rangeMode || !touch) {
       this.mark = p
       this.repaint()
     }
-    if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+    if (touch || (!this.rangeMode && this.magnifier.enabled)) {
       this.longPress = this.win.setTimeout(() => {
-        this.mode = 'hold'
-        this.mark = this.start
-        this.repaint()
+        if (!this.rangeMode && this.magnifier.enabled && this.magnifier.open(this.bucketTime(this.start.x))) {
+          this.mode = 'magnify'
+          this.clearMark()
+        } else if (touch) {
+          this.mode = 'hold'
+          this.mark = this.start
+          this.repaint()
+        }
       }, 420)
-    } else {
-      this.mark = p
-      this.repaint()
     }
   }
 
@@ -189,6 +193,8 @@ export class Gestures {
       this.state.zoom((other.x + last.x) / 2, (other.x + p.x) / 2, oldDistance / distance, w)
     } else if (this.mode === 'level') {
       this.dragLevel(p)
+    } else if (this.mode === 'magnify') {
+      if (this.inside(p)) this.magnifier.scrub(xTime(p.x, this.state.viewport, w))
     } else if (this.mode === 'hold') {
       this.mark = p
       this.repaint()
@@ -294,7 +300,12 @@ export class Gestures {
       }
       case 'Enter':
       case ' ': this.choose(t); break
-      case 'Escape': this.mark = null; break
+      case 'm':
+      case 'M':
+        if (this.rangeMode || !this.magnifier.enabled) return
+        if (!this.magnifier.open(t)) this.announce('Choose a closed 15m candle to magnify.')
+        break
+      case 'Escape': this.magnifier.close(); this.mark = null; break
       case 'PageUp':
       case 'PageDown': this.mark = null; state.pan((event.key === 'PageUp' ? .7 : -.7) * w, w); break
       case 'Home':

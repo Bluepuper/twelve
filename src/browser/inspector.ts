@@ -102,6 +102,7 @@ function items(detail: Detail, source: Evidence, base: number, tick: number, quo
 
 export class Inspector {
   readonly host: HTMLElement
+  readonly magnify: HTMLButtonElement
   private readonly info: HTMLElement
   private readonly bounds: HTMLElement
   private readonly coverage: HTMLElement
@@ -154,6 +155,9 @@ export class Inspector {
     this.coverage = el(this.info, 'span', 'wc-candle-coverage')
     this.prices = el(this.info, 'span', 'wc-candle-prices')
     this.sourceText = el(this.info, 'span', 'wc-candle-source')
+    this.magnify = button(this.info, 'magnify', 'Magnify', 'Magnify')
+    this.magnify.hidden = true
+    this.magnify.title = 'Inspect one-minute candles. Hold a closed 15m candle or press M on the chart.'
     const latest = el(host, 'div', 'wc-latest')
     this.displayChange = el(latest, 'div', 'wc-latest-display')
     this.observationChange = el(latest, 'div', 'wc-latest-observation')
@@ -465,7 +469,7 @@ export class Inspector {
     const recorded = this.recording && this.quotes && source === 'live' && !candle.forming && bar &&
       detail?.startMs === startMs && detail.endMs === endMs
     const evidence = this.quotes ? 'quotes' : 'observations'
-    const context = !overlap ? (historical ? 'No second-level evidence.' : '')
+    const context = !overlap ? (historical ? 'No second-level evidence in published OHLC.' : '')
       : this.levelPanel ? 'Order uses ' + (detail.seen ? 'pinned ' : 'received ') + evidence + '.'
       : (detail.seen ? 'Pinned ' : 'Received ') + evidence + ' shown separately.'
     const seconds = endMs - startMs < 60_000
@@ -518,6 +522,8 @@ export class Inspector {
         setText(this.hint, this.state.minuteFrontierMs !== null
           ? 'Minute history has no second-level evidence. Choose 1m or longer to view it.'
           : 'Waiting for observed seconds.')
+      } else if (this.state.timeframeMs === 900_000 && this.state.series && 60_000 % this.state.series.baseMs === 0) {
+        setText(this.hint, 'Hold a closed 15m candle or press M to magnify it. Select one to inspect it.')
       } else if (this.recording) {
         setText(this.hint, this.state.receiptTime ? 'Select a candle to inspect quote arrivals.'
           : 'Select a candle to inspect its prices and coverage.')

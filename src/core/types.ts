@@ -204,6 +204,41 @@ export type CandleSummary = {
   stale: boolean
   change: CandleChange | null
 }
+/** Pending and expired boundaries describe the view, never accepted input. */
+export type MagnifiedSecond = Slot | { startMs: number, pending: true } | { startMs: number, expired: true }
+export type MagnifiedMinute = {
+  startMs: number
+  bar: Bar | null
+  source: 'history' | 'live' | 'none'
+  kind: 'complete' | 'partial' | 'missing' | 'empty' | 'expired'
+  stale: boolean
+  /** All ties for the parent candle's observed extrema are marked. */
+  high: boolean
+  low: boolean
+  provisionalOpen: boolean
+  provisionalClose: boolean
+  /** Separate provider observations, even if history supplied the minute.
+   * Null without a recorded 1s price. Missing includes time before subscription. */
+  seconds: { priced: number, missing: number, empty: number, pending: number, expired: number } | null
+}
+export type MagnifiedCandle = {
+  startMs: number
+  endMs: number
+  bar: Bar | null
+  minutes: MagnifiedMinute[]
+  previousMs: number | null
+  nextMs: number | null
+  /** Independent minute tests over the whole candle, without the preceding
+   * close or follow-up criteria of a breakout attempt. */
+  level: {
+    price: number
+    direction: BreakoutDirection
+    reached: number
+    closedBeyond: number
+    unknownReach: number
+    unknownClose: number
+  } | null
+}
 /** Fixed display offset in minutes east of UTC, or the device's current offset. */
 export type UtcOffset = number | 'local'
 export type ChartOptions = {

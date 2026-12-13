@@ -3,6 +3,7 @@ import { FOCUS, MINUTE, SECOND, TIE } from '../fixtures/minutes.mjs'
 import { breakoutFeatures } from './breakout.mjs'
 import { action, answer, assertLayout, assertVersion, button, expectedBar, fixture, ink as fixtureInk,
   labelsFit, pin, read, reading, screenshot, stable } from './interactions.mjs'
+import { magnifierFeatures } from './magnifier.mjs'
 import { marker } from './mobile.mjs'
 
 const rangeStart = FOCUS - 49 * MINUTE
@@ -250,8 +251,10 @@ export async function rangeFeatures(page, name) {
   await page.locator('.wc-chart[data-range=false]').waitFor()
   await pin(page)
   const breakout = await breakoutFeatures(page, name, touch)
+  const magnifier = await magnifierFeatures(page, name, touch)
   return { measuredBy: touch ? 'touch' : 'mouse and keyboard', overlayCssPx: overlay, afterResize: true,
-    utcWindow: '09:53–10:43', beforeAndAfter: baseline, candle: expectedBar, markerX, lowerDotX, sharedAxes: true, breakout }
+    utcWindow: '09:53–10:43', beforeAndAfter: baseline, candle: expectedBar, markerX, lowerDotX, sharedAxes: true,
+    breakout, magnifier }
 }
 
 export async function rangeRecovery(page, name) {

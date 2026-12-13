@@ -74,6 +74,14 @@ If a published candle arrives after you pin sparse quotes, the range uses the pu
 
 Drag to pan or pinch to zoom on touch screens. With the canvas focused, use `+` and `−` to zoom, Page Up or Page Down to pan and End to follow live prices.
 
+### Magnify a candle
+
+Choose **15m** and hold a closed candle, or select it and choose **Magnify** in the inspector. With the plot focused, move to a candle with the arrow keys and press **M**. The floating chart shows all 15 minutes in UTC. **H** and **L** mark every minute that shares the observed high or low. Gaps keep their place.
+
+Move the pointer, drag a finger or press Left and Right to read each minute’s open, high, low and close. Step past either end to continue into the adjacent closed candle. Use the previous and next buttons to jump by 15 minutes. Close the magnifier with **Escape** or the close button. Your chart position, measured range and candle pin stay in place.
+
+When **Breakouts** is on, the magnifier counts minutes that reached the level and minutes that closed beyond it across the whole candle. A minute can reach the level without being a new breakout attempt. **Recorded seconds** is available only for minutes with retained one-second observations. Missing seconds stay blank. Published minute prices alone cannot tell you when the high or low occurred within that minute.
+
 ### Test a breakout
 
 After choosing a **Range**, turn on **Breakouts** in the range panel. The line starts halfway between the range high and low, rounded to the nearest tick. Drag it vertically or edit **Level** and press Enter. Choose **Up** or **Down** and use **?** to see the rules for that direction.

@@ -203,6 +203,16 @@ Each proven attempt reports `confirmed` as `true`, `false` or `null` if the clos
 
 Changing the displayed timeframe leaves the one-minute calculation intact. Accepted corrections can change an attempt even when the range totals stay the same. Selecting a marker leaves the viewport and candle selection alone. Rejected recovery retains the last accepted analysis.
 
+## Candle magnifier
+
+The [magnifier](../README.md#magnify-a-candle) is an inspector control. It requires no additional host API or data request. Its cursor is independent of the main chart selection and any **As seen** pin. An open magnifier follows the latest accepted data for the same UTC interval, even if the chart switches timeframe. Rejected recovery leaves the accepted detail intact.
+
+For a closed 15m interval beginning at `t`, slot `i` covers `[t + i × 60_000, t + (i + 1) × 60_000)` for `i` from 0 through 14. The series base must divide one minute. The same [source rules](#closed-minute-context) as the main chart supply each slot’s OHLC. Every minute matching the observed high or low gets a marker, including ties. Missing minutes occupy their full width and verified empty minutes have no price. Gaps can hide other extremes.
+
+With an active breakout level, counts cover the entire 15m interval, even when the measured range clips it. For an upward level count each high at or above it and each known close strictly above it. For a downward level use lows at or below it and closes strictly below it. There is no preceding-close condition here. A partial minute can prove a reach, but an unobserved final price can leave the close unknown.
+
+The seconds view opens only when the selected minute contains a retained one-second price in provider time. A published minute can supply OHLC while sparse observations for that minute remain available separately. Unobserved seconds remain distinct from verified empty slots. Seconds beyond the accepted live frontier are pending. Previously covered seconds lost to retention are expired. Neither provisional quotes nor relay arrival times fill these gaps. A single second can contain multiple prices and cannot establish their order or a fill.
+
 ## Aggregation and inspections
 
 Keep one symbol per chart. For each supported duration `D`, group starts by `floor(t / D) × D`. Scan each group for first open, maximum high, minimum low, last close and summed volume. Recompute affected groups on replacement or expiry so an old high can decrease. Distinguish forming, closed incomplete and closed complete groups. Flag truncated boundaries and leave intervals without prices blank.
