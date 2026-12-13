@@ -211,6 +211,8 @@ test('a genuine opening fill or complete second coverage resolves partial starts
     assert.equal(state.detail.seen.partialStart, true)
     assert.equal(state.detail.observationChange.parentBefore.partialStart, true)
     assert.equal(state.detail.observationChange.parentAfter.partialStart, undefined)
+    assert.equal(state.detail.observationChange.count, 1, 'resolving the open is not a second edit')
+    assert.equal(state.detail.observationChange.kind, 'backfill')
     assert.equal(state.detail.now.inspection.provisionalOpen, false)
     assert.equal(state.detail.seen.inspection.provisionalOpen, true)
     if (!offset) {
@@ -218,6 +220,67 @@ test('a genuine opening fill or complete second coverage resolves partial starts
       assert.equal(state.detail.now.inspection.first, 'upper')
       assert.equal(state.detail.now.inspection.upper.firstProven, true)
     }
+  }
+})
+
+test('a 5s pin tracks the minute open through backfill and expiry without inventing a changed second', () => {
+  const { state, input } = setup(5 * S)
+  const slots = Array.from({ length: 60 }, (_, i) => ({ startMs: start + i * S, missing: true }))
+  slots[25] = { ...slot(25 * S, 100, 102), partialStart: true }
+  assert.ok(input.setHistory(snapshot(slots)))
+  const initial = state.inspect(start + 25 * S, 101, 99)
+  assert.equal(initial.first, 'unknown')
+  assert.equal(initial.provisionalOpen, true)
+  state.pin()
+  const seen = state.detail.seen
+  state.setTimeframe(M)
+
+  input.push({ ...cursor, seq: 2, closedBeforeMs: start + M, slot: slot(0, 100) })
+  assert.equal(state.detail.now.inspection.first, 'upper')
+  assert.equal(state.detail.now.inspection.upper.firstProven, true)
+  assert.equal(state.detail.now.inspection.provisionalOpen, false)
+  assert.equal(state.detail.seen, seen)
+  assert.deepEqual(seen.inspection, initial)
+  assert.deepEqual(state.detail.changes, [])
+  assert.equal(state.detail.observationChange, null)
+  assert.equal(state.candle.change, null)
+
+  input.push({ ...cursor, seq: 3, closedBeforeMs: start + day + S, slot: slot(day, 103) })
+  assert.equal(state.liveFirstMs, start + S)
+  assert.equal(state.detail.seen, seen)
+  assert.deepEqual(state.detail.now.inspection, initial)
+  assert.deepEqual(state.detail.changes, [])
+  assert.equal(state.detail.observationChange, null)
+  input.push({ ...cursor, seq: 4, closedBeforeMs: start + day + 26 * S, slot: slot(day + 25 * S, 100) })
+  assert.equal(state.detail, null)
+})
+
+test('changing only the partial-start flag revises the evidence and first-hit proof on stream and recovery', () => {
+  const { state, input } = setup()
+  const first = slot(0, 100, 102)
+  const slots = Array.from({ length: 60 }, (_, i) => i ? { startMs: start + i * S, missing: true }
+    : { ...first, partialStart: true })
+  assert.ok(input.setHistory(snapshot(slots)))
+  assert.equal(state.inspect(start, 101, 99).first, 'unknown')
+  state.pin()
+  input.push({ ...cursor, seq: 2, closedBeforeMs: start + M, slot: first })
+  assert.equal(state.detail.seen.inspection.first, 'unknown')
+  assert.equal(state.detail.now.inspection.first, 'upper')
+  assert.deepEqual(state.detail.changes, [{ startMs: start, before: slots[0], after: first }])
+  for (const change of [state.candle.change, state.detail.observationChange]) {
+    assert.equal(change.via, 'stream')
+    assert.equal(change.kind, 'correction')
+    assert.equal(change.before.partialStart, true)
+    assert.equal(change.after.partialStart, undefined)
+    assert.equal(change.parentUnchanged, false)
+  }
+  assert.ok(state.setSeries(series).setHistory({ ...snapshot(slots), seq: 3 }))
+  assert.equal(state.detail.now.inspection.first, 'unknown')
+  assert.deepEqual(state.detail.changes, [])
+  for (const change of [state.candle.change, state.detail.observationChange]) {
+    assert.equal(change.via, 'recovery')
+    assert.equal(change.after.partialStart, true)
+    assert.equal(change.parentUnchanged, false)
   }
 })
 

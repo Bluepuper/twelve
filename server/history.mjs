@@ -30,7 +30,7 @@ function startTime(value) {
   return NaN
 }
 
-function candle(row, startMs) {
+function candle(row, startMs, prior) {
   const values = [row.open, row.high, row.low, row.close]
   if (values.some(value => typeof value !== 'number'
     && (typeof value !== 'string' || !DECIMAL.test(value)))) return
@@ -38,6 +38,8 @@ function candle(row, startMs) {
   if (rawHigh < Math.max(rawOpen, rawClose) || rawLow > Math.min(rawOpen, rawClose)) return
   const [open, high, low, close] = values.map(readPrice)
   if ([open, high, low, close].includes(undefined)) return
+  // No revision order exists within a response. Duplicates must agree to the cent.
+  if (prior && (prior.open !== open || prior.high !== high || prior.low !== low || prior.close !== close)) return
   return { startMs, open, high, low, close }
 }
 
@@ -51,14 +53,21 @@ function parseHistory(payload, now, page) {
     const time = startTime(row?.datetime)
     if (!Number.isFinite(time)) return
     if (time < first || time >= end) continue
-    const bar = candle(row, time)
+    const bar = candle(row, time, bars.get(time))
     if (!bar) return
-    if (!bars.has(time)) bars.set(time, bar)
+    bars.set(time, bar)
   }
   if (bars.size) return [...bars.values()].sort((a, b) => a.startMs - b.startMs)
+  if (!page) return
   // An inclusive end_date can return just the already-known boundary.
-  // Unrelated rows or an error payload cannot prove that history ended.
-  if (page && payload.values.every(row => startTime(row.datetime) === end && candle(row, end))) return []
+  // Unrelated or conflicting rows cannot prove that history ended.
+  let boundary
+  for (const row of payload.values) {
+    if (startTime(row.datetime) !== end) return
+    boundary = candle(row, end, boundary)
+    if (!boundary) return
+  }
+  return []
 }
 
 async function readBody(response, signal) {

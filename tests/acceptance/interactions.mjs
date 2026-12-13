@@ -132,8 +132,22 @@ async function keyboard(page) {
   await api.evaluate(a => a.replace())
   assert.match(await page.locator('.wc-pin-notice').textContent(), /series changed/)
   assert.equal(await page.locator('.wc-sheet').isVisible(), false)
+  await page.reload()
+  const fill = await page.evaluateHandle(async () => (await import('./fixture.js')).mountPartialPin())
+  const summary = page.locator('.wc-changes-summary')
+  await answer(page, 'unknown')
+  assert.equal(await summary.textContent(), 'No changes since pinning')
+  await fill.evaluate(backfill => backfill())
+  await answer(page, 'upper')
+  assert.match(await summary.textContent(), /Minute open resolved.*Pinned observations unchanged.*Order unknown → Upper seen first/)
+  assert.equal(await page.locator('.wc-change').count(), 0)
+  assert.equal(await page.locator('.wc-comparison').textContent(), 'As seen · Order unknown')
+  await button(page, 'As seen').press('Enter')
+  await answer(page, 'unknown')
+  assert.equal(await page.locator('.wc-comparison').textContent(), 'Now · Upper seen first at 10:42:25')
+  assert.match(await page.locator('.wc-reason').textContent(), /provisional/)
   return { duplicateAdditionalDraws: duplicate.draws - revised.draws, invalidTickRejected: true,
-    editedBothVersions: [102, 98], restored: [101, 99], seriesChangeAnnounced: true }
+    editedBothVersions: [102, 98], restored: [101, 99], seriesChangeAnnounced: true, outsidePinBackfill: true }
 }
 
 async function mouse(page) {

@@ -64,6 +64,8 @@ try {
     await Promise.race([seeded, timeout])
     let drawn
     const host = document.getElementById('chart')
+    // This harness bypasses the demo bootstrap, which normally removes the loading preview.
+    host.replaceChildren()
     const chart = init(host, { timeframeMs: 60_000, quoteStream: true, onDraw: stats => drawn?.(stats) })
     const samples = []
     let bytes

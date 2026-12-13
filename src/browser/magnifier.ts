@@ -1,6 +1,6 @@
 import type { Bar, ChartState, MagnifiedCandle, MagnifiedMinute, MagnifiedSecond } from '../core/index.js'
 import { clamp } from './canvas.js'
-import { button, el, pressed, price, setText } from './format.js'
+import { button, el, pressed, price, setHidden, setText } from './format.js'
 import { drawMagnifier } from './magnifier-plot.js'
 import { ChartTime } from './time.js'
 
@@ -293,7 +293,7 @@ export class Magnifier {
     const selected = candle && !candle.forming && durationMs(candle) === timeframeMs ? candle : null
     this.target = canMagnify ? this.pinnedTarget ?? selected : null
     if (this.target && !this.closed(this.target.startMs, timeframeMs)) this.target = null
-    this.trigger.hidden = this.target === null
+    setHidden(this.trigger, this.target === null)
     if (this.target) setText(this.trigger, 'Magnify · ' + utc.clock(this.target.startMs) + ' UTC')
     if (!this.parent) return
     const focused = this.panel.ownerDocument.activeElement
@@ -323,7 +323,7 @@ export class Magnifier {
     setText(this.time, time)
     this.prices.forEach((field, i) => setText(field, values[i] ?? ''))
     setText(this.coverage, status)
-    this.seconds.hidden = !cell.seconds
+    setHidden(this.seconds, !cell.seconds)
     pressed(this.seconds, !!slot)
     setText(this.seconds, slot ? 'Back to minutes' : 'Recorded seconds')
     const active = this.second ?? this.index

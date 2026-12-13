@@ -5,10 +5,12 @@ export function duration(ms: number): string {
   return ms % 60_000 === 0 ? ms / 60_000 + 'm' : ms % 1000 === 0 ? ms / 1000 + 's' : ms + 'ms'
 }
 
+let volumeFormatter: Intl.NumberFormat | undefined
 export function volumeText(volume: VolumeSummary, expected: number): string {
   const name = volume.unit === 'quotes' ? 'Quotes' : 'Volume'
   if (volume.value === null) return name + ' unavailable'
-  const value = volume.value.toLocaleString('en-US', { maximumFractionDigits: 15 })
+  volumeFormatter ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 15 })
+  const value = volumeFormatter.format(volume.value)
   const coverage = expected > 0 ? ' (' + volume.minutes + '/' + expected + 'm)' : ''
   return name + ' ' + value + (volume.partial ? ' · Partial' + coverage : '')
 }

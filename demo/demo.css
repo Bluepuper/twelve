@@ -200,6 +200,10 @@ h1 strong { font-weight: 650; }
 .gestures span + span::before { content: ""; width: 3px; height: 3px; border-radius: 100%; background: #a2aec1; }
 #resolution { text-align: right; }
 
+/* Give the plot the spare desktop height while keeping the inspector in view. */
+@media (min-width: 1001px) {
+  #chart { --wc-plot-height: clamp(200px, 74vh - 240px, 580px); }
+}
 @media (max-width: 1000px) {
   .masthead .frame { gap: 12px; }
   .brand { gap: 8px; }

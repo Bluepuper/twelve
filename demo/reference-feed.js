@@ -219,44 +219,59 @@ export function streamConnection(series, {
   endpoint, setSeries, accepted, rejected, exhausted, feed = openQuotes, quote, failure,
   history, historyError, streamDown,
 }) {
-  let dispose = () => {}
   let retries = 0
   let closed = false
   let paused = false
   let current
+
+  function dispose() {
+    const attempt = current
+    current = undefined
+    attempt?.dispose?.()
+  }
+
   function connect(delayMs) {
     if (closed) return
     dispose()
-    const input = current = setSeries(series)
-    dispose = feed(series, {
-      endpoint, delayMs, historyError, streamDown,
-      quote(value) {
-        if (closed || current !== input || paused) return
-        quote?.(value)
-      },
-      minutes(data) {
-        if (closed || current !== input || paused) return
-        if (input.setMinutes(data)) history?.(data.stale)
+    if (closed || paused || current) return
+    // Chart callbacks can replace or destroy this attempt synchronously,
+    // even while setSeries is still returning its input handle.
+    const attempt = current = {}
+    const active = () => current === attempt && !paused
+    const guard = callback => value => active() && callback?.(value)
+    const input = attempt.input = setSeries(series)
+    if (!active()) return
+    attempt.dispose = feed(series, {
+      endpoint, delayMs, historyError: guard(historyError), streamDown: guard(streamDown),
+      quote: guard(quote),
+      minutes: guard(data => {
+        const applied = input.setMinutes(data)
+        if (!active()) return
+        if (applied) history?.(data.stale)
         else historyError?.('unavailable')
-      },
-      snapshot(data) {
+      }),
+      snapshot: guard(data => {
         if (!input.setHistory(data)) {
-          rejected()
+          // A genuine rejection can already have triggered onResync.
+          if (!closed && !paused) rejected()
           return false
         }
+        if (!active()) return false
         retries = 0
         accepted(data.fromMs)
         return true
-      },
-      event: data => input.push(data),
-      disconnected(reason) {
+      }),
+      event: guard(data => input.push(data)),
+      disconnected: guard(reason => {
         // Keep the stale chart and pin. A rejected subscription or missing
         // key requires user intervention before reconnecting.
         if (reason === 'subscription' || reason === 'unconfigured') paused = true
         failure?.(reason, paused)
         input.disconnected()
-      },
+      }),
     })
+    // An injected feed can invoke its callbacks before returning its disposer.
+    if (current !== attempt) attempt.dispose()
   }
   return {
     start() {
@@ -266,8 +281,9 @@ export function streamConnection(series, {
     },
     disconnect() {
       paused = true
+      const input = current?.input
       dispose()
-      current?.disconnected()
+      input?.disconnected()
     },
     resync() {
       if (closed) return

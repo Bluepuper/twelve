@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { ChartState } from '../../dist/core/index.js'
 import { openQuotes, QUOTES, streamConnection } from '../../demo/reference-feed.js'
 
 const minutes = { type: 'minutes', data: { symbol: QUOTES.symbol, stale: false, bars: [
@@ -96,23 +97,92 @@ test('malformed quote clocks and inconsistent preview prices cannot reach the di
   })
 })
 
-test('a disconnected or superseded socket cannot publish a preview into a new chart handle', () => {
+test('late callbacks cannot change a replacement feed, pause retries or revive a stopped feed', () => {
   const attempts = []
   const log = []
   const connection = streamConnection(QUOTES, {
-    setSeries: () => ({ disconnected() {} }), quote: value => log.push(value),
+    setSeries: () => ({
+      disconnected() {}, setHistory: () => true, setMinutes: () => true,
+      push: () => log.push('event'),
+    }),
+    quote: value => log.push(value), history: () => log.push('minutes'),
+    historyError: () => log.push('history error'), streamDown: () => log.push('stream down'),
+    accepted: () => log.push('accepted'), rejected: () => log.push('rejected'),
+    failure: () => log.push('failure'),
     feed(series, handlers) { attempts.push(handlers); return () => {} },
   })
+  function late(handlers) {
+    handlers.quote('late')
+    handlers.minutes(minutes.data)
+    handlers.historyError('rate-limit')
+    handlers.streamDown('provider')
+    handlers.event({})
+    handlers.snapshot(cursor)
+    handlers.disconnected('subscription')
+  }
   connection.start()
   attempts[0].quote('first')
   connection.disconnect()
-  attempts[0].quote('paused')
+  late(attempts[0])
   connection.start()
-  attempts[0].quote('old')
-  attempts[1].quote('new')
+  connection.resync()
+  late(attempts[1])
+  attempts[2].quote('new')
+  connection.resync()
+  assert.equal(attempts.length, 4, 'a stale subscription failure cannot pause a new feed')
+  assert.ok(attempts[3].delayMs >= 1000, 'a stale snapshot cannot reset backoff')
   connection.destroy()
-  attempts[1].quote('destroyed')
+  late(attempts[3])
   assert.deepEqual(log, ['first', 'new'])
+})
+
+test('chart callbacks can destroy a connection during setup or a successful commit', async t => {
+  for (const phase of ['loading', 'live', 'minutes']) await t.test(phase, t => {
+    const chart = new ChartState({
+      timeframeMs: 60_000,
+      onStatus({ state }) { if (state === phase) connection.destroy() },
+    }, () => {
+      if (phase === 'minutes' && chart.minuteFrontierMs !== null) connection.destroy()
+    })
+    let handlers
+    let disposals = 0
+    const connection = streamConnection(QUOTES, {
+      setSeries: series => chart.setSeries(series),
+      feed(series, callbacks) { handlers = callbacks; return () => disposals++ },
+      accepted: () => assert.fail('Acceptance after teardown'),
+      rejected: () => assert.fail('Unexpected rejection'),
+      history: () => assert.fail('Minute notification after teardown'),
+    })
+    t.after(() => { connection.destroy(); chart.destroy() })
+    connection.start()
+    if (phase === 'loading') return assert.equal(handlers, undefined)
+    if (phase === 'minutes') handlers.minutes(minutes.data)
+    else assert.equal(handlers.snapshot({ ...cursor, fromMs: 122_000,
+      slots: [{ startMs: 122_000, empty: true }] }), false)
+    assert.equal(disposals, 1)
+  })
+})
+
+test('a rejected snapshot still reports its own synchronous resync and releases only its feed', () => {
+  const attempts = []
+  const disposed = []
+  let rejections = 0
+  const connection = streamConnection(QUOTES, {
+    setSeries: () => ({ setHistory() { connection.resync(); return false } }),
+    rejected() { rejections++ },
+    feed(series, handlers) {
+      const id = attempts.push(handlers)
+      if (id === 1) assert.equal(handlers.snapshot(cursor), false)
+      return () => disposed.push(id)
+    },
+  })
+  connection.start()
+  assert.equal(attempts.length, 2)
+  assert.deepEqual(disposed, [1])
+  attempts[0].snapshot(cursor)
+  assert.equal(rejections, 1)
+  connection.destroy()
+  assert.deepEqual(disposed, [1, 2])
 })
 
 test('only live acceptance resets backoff, invalid minutes do not reject live history', () => {
@@ -178,6 +248,7 @@ test('retry backoff stops after five waits, manual retry and accepted history re
   assert.equal(pending.length, 6)
   assert.equal(exhausted, 1)
   assert.equal(disposals, 6)
+  assert.equal(pending.at(-1).snapshot(cursor), false, 'the exhausted attempt is no longer active')
   assert.equal(pending[0].delayMs, 0)
   for (let i = 1; i <= 5; i++) {
     const base = 500 * 2 ** (i - 1)

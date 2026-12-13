@@ -144,6 +144,8 @@ With a saved quote pin, the displayed candle and its underlying observations can
 
 The relay requests 1,441 one-minute UTC rows to allow for a forming candle or an overlapping page boundary. It keeps up to 1,440 distinct closed minutes per page. Requests go to a fixed endpoint with the key in the authorization header, reject redirects and enforce an eight-second deadline and a 512 KiB response limit. [History adapter](../server/history.mjs)
 
+Repeated rows for a requested minute must agree on all four prices after rounding to cents. A conflict rejects the response and leaves cached prices intact. A later valid refresh can revise those prices. When only rows at the excluded page boundary arrive, they must also agree before the relay can declare the end of history.
+
 A new viewer can receive cached prices immediately. The latest day has a [two-minute publication allowance](https://support.twelvedata.com/en/articles/5203307-data-delays) before cached prices show as stale. Viewer requests and repairs share a single in-flight request and a limit of two starts per rolling minute. Priority checks wait at least ten seconds after the previous start. Ordinary cache refreshes wait one minute. Rate limiting pauses both for five minutes. A stream failure lets an in-flight request finish within its existing deadline. The last departure closes the upstream socket, suspends scheduled work and gives an ongoing request a one-second grace period for reloads, with one early replacement per minute after cancellation.
 
 ## Paging through history
@@ -248,6 +250,8 @@ Keep one symbol per chart. For each supported duration `D`, group starts by `flo
 **Latest change.** Each affected retained candle keeps its most recently accepted difference, including unpinned candles. The record contains before and after values, the affected minute or finer slot, and the parent comparison. A new slot records newly closed observations. A missing observation filled later is a backfill. A change to overlapping observations can be received via stream or first seen during recovery. Multiple simultaneous differences use a count and the earliest affected UTC slot as a representative. This says nothing about their arrival order. Historical price changes are history refreshes. Live evidence taking precedence over history is a source change. Stale-only refreshes, duplicate deliveries, rejected snapshots and invalid handles add no revision. Initial data establishes a baseline.
 
 When a priced `ChangeValue` has `partialStart: true`, its `open` contains the first observed quote. The inspector distinguishes that quote from the published open even if the two prices match.
+
+A correction to `partialStart` alone counts as a change to the observation. An earlier quote in the same minute can also resolve the open. If that quote falls outside a five-second pin, **Now** can change while **As seen** and the count of edits inside the pin stay fixed.
 
 **Inspector display.** The BTC/USD demo sets `showLevelComparison: false`. A closed candle built from live observations shows coverage, observed prices and gaps. Pinning lets the viewer compare the original observations with later corrections. The option controls the two-price inputs, result and markers in the inspector. It defaults to `true` and leaves `chart.inspect()`, pins and breakout analysis available in either mode.
 

@@ -338,37 +338,9 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithEntryTi
     })
   }
 
-  return {
-    setSeries,
-    inspect(startMs, upper, lower) {
-      const result = state.inspect(startMs, upper, lower)
-      announce('')
-      gestures.clearMark()
-      return result
-    },
-    setTimeframe,
-    setRange(startMs, endMs) {
-      state.setRange(startMs, endMs)
-      if (gestures.rangeMode) gestures.setRangeMode(false)
-      announce('')
-    },
-    getRange: () => state.getRange(),
-    clearRange,
-    setBreakout: (level, direction) => state.setBreakout(level, direction),
-    getBreakout: () => state.getBreakout(),
-    clearBreakout: () => state.clearBreakout(),
-    setEntryTiming: (upper, lower) => state.setEntryTiming(upper, lower),
-    getEntryTiming: () => state.getEntryTiming(),
-    clearEntryTiming: () => state.clearEntryTiming(),
-    pin: () => state.pin(),
-    clearPin() {
-      state.clearPin()
-      announce('')
-    },
-    goLive,
-    resize: request,
+  return chartHandle(state, {
+    setSeries, setTimeframe, clearRange, goLive, resize: request, gestures, announce,
     destroy() {
-      if (destroyed) return
       destroyed = true
       if (frame !== null) win.cancelAnimationFrame(frame)
       try { state.destroy() }
@@ -382,6 +354,49 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithEntryTi
         main.width = main.height = 0
         root.remove()
       }
+    },
+  })
+}
+
+type MountedView = Pick<ChartWithEntryTiming, 'setSeries' | 'setTimeframe' | 'clearRange' | 'goLive' | 'resize' | 'destroy'> &
+  { gestures: Gestures, announce(message: string): void }
+
+// Keep host-held methods outside init's closure. Once detached, even a saved
+// resize callback can release the DOM, canvases and original host callbacks.
+function chartHandle(state: ChartState, view: MountedView | null): ChartWithEntryTiming {
+  return {
+    setSeries: series => view ? view.setSeries(series) : state.setSeries(series),
+    inspect(startMs, upper, lower) {
+      const result = state.inspect(startMs, upper, lower)
+      view?.announce('')
+      view?.gestures.clearMark()
+      return result
+    },
+    setTimeframe: ms => view?.setTimeframe(ms),
+    setRange(startMs, endMs) {
+      state.setRange(startMs, endMs)
+      if (view?.gestures.rangeMode) view.gestures.setRangeMode(false)
+      view?.announce('')
+    },
+    getRange: () => state.getRange(),
+    clearRange: () => view?.clearRange(),
+    setBreakout: (level, direction) => state.setBreakout(level, direction),
+    getBreakout: () => state.getBreakout(),
+    clearBreakout: () => state.clearBreakout(),
+    setEntryTiming: (upper, lower) => state.setEntryTiming(upper, lower),
+    getEntryTiming: () => state.getEntryTiming(),
+    clearEntryTiming: () => state.clearEntryTiming(),
+    pin: () => state.pin(),
+    clearPin() {
+      state.clearPin()
+      view?.announce('')
+    },
+    goLive: () => view?.goLive(),
+    resize: () => view?.resize(),
+    destroy() {
+      const mounted = view
+      view = null
+      mounted?.destroy()
     },
   }
 }

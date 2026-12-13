@@ -95,7 +95,8 @@ export async function lifecycle(page) {
       largestNativeDecreases: nativeChange(after.nativeSizes, final) },
     method: 'V8 snapshot self sizes after explicit GC. Compare cycles 20 to 100 after warmup. '
       + 'Track stable object IDs including Chromium socket prototypes and its canvas wrapper cache. '
-      + 'Probe chart, range summary, two canvases, slots, observer and socket by WeakRef. '
+      + 'Retain resize and destroy callbacks through GC. Probe chart, host callback, range summary, '
+      + 'entry timing cell, two canvases, slots, observer and socket by WeakRef. '
       + 'After cycle 100 clear browser resource timings and take one diagnostic snapshot.',
   }
   for (const point of report.checkpoints) {

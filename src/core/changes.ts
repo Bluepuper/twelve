@@ -14,10 +14,9 @@ type Before = {
 type Difference = Pick<CandleChange, 'startMs' | 'durationMs' | 'before' | 'after' | 'kind'>
 
 function equivalent(old: Slot, raw: Slot, tickSize: number): boolean {
-  if ('open' in old && 'open' in raw && old.partialStart !== raw.partialStart) return false
   if (sameSlot(old, raw)) return true
   // Input may use a decimal or the computed tick product for the same price.
-  return 'open' in old && 'open' in raw && old.volume === raw.volume
+  return 'open' in old && 'open' in raw && old.volume === raw.volume && old.partialStart === raw.partialStart
     && (['open', 'high', 'low', 'close'] as const).every(key => ticks(old[key], tickSize) === ticks(raw[key], tickSize))
 }
 

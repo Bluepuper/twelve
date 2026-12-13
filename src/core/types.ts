@@ -64,6 +64,8 @@ export type Bucket = {
 export type Evidence = {
   slots: readonly Slot[]
   bar: Bar | null
+  /** Slot times whose original partial-start flag was resolved by other observations in this copy. */
+  resolvedStarts?: ReadonlySet<number>
   /** The observed opening can still be missing after a published minute arrives. */
   partialStart?: true
   inspection: Inspection

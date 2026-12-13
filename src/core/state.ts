@@ -290,7 +290,16 @@ export class ChartState {
       return !!detail.seen
     }
     const t = update.touchedMs
-    if (history || (t !== undefined && t >= detail.startMs && t < detail.endMs)) {
+    let affected = history || (t !== undefined && t >= detail.startMs && t < detail.endMs)
+    if (!affected && detail.endMs - detail.startMs < MINUTE) {
+      // All sub-minute candles fit in one UTC minute. A backfill or expiry
+      // outside the pin can change proof of its opening without editing it.
+      const minute = groupStart(detail.startMs, MINUTE)
+      const resolved = !this.#data!.liveBucket(minute, MINUTE)?.partialStart
+      affected = detail.now.slots.some(slot => 'open' in slot && slot.partialStart
+        && resolved !== !!detail.now.resolvedStarts?.has(slot.startMs))
+    }
+    if (affected) {
       const updated = refresh(this.#data!, detail)
       if (detail.seen) {
         updated.observationChange = observationChange(detail.now, updated.now, this.series!.baseMs,

@@ -81,6 +81,21 @@ export async function mountBreakout() {
 
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
 
+// The backfill is in the same provider minute but outside the five-second pin.
+export function mountPartialPin() {
+  const chart = init(document.querySelector('main'), { timeframeMs: 5 * SECOND, quoteStream: true })
+  const input = chart.setSeries(SERIES)
+  const cursor = { symbol: SERIES.symbol, epoch: 'partial', closedBeforeMs: FOCUS + MINUTE }
+  const slots = minute().map(({ startMs }) => ({ startMs, missing: true }))
+  const bar = { open: 100, high: 100, low: 100, close: 100, volume: 1 }
+  const startMs = FOCUS + 25 * SECOND
+  slots[25] = { ...bar, startMs, high: 102, partialStart: true }
+  if (!input.setHistory({ ...cursor, fromMs: FOCUS, seq: 1, slots })) throw new Error('Partial pin fixture rejected')
+  chart.inspect(startMs, 101, 99)
+  chart.pin()
+  return () => input.push({ ...cursor, seq: 2, slot: { ...bar, startMs: FOCUS } })
+}
+
 export async function mountMagnifier() {
   const replay = createReplay().snapshot()
   const pinStart = BREAKOUT_START - MINUTE

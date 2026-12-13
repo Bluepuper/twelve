@@ -937,8 +937,9 @@
 .wc-entry-host [data-outcome=ineligible] { --wc-entry-fill: #eef0f4; --wc-entry-tone: #5e6574; --wc-entry-symbol: '×'; }
 .wc-entry-host [data-outcome=unknown] { --wc-entry-fill: #fff0cf; --wc-entry-tone: #8a5405; --wc-entry-symbol: '?'; }
 .wc-entry-key, .wc-chart .wc-entry-cell {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 4px;
   color: var(--wc-entry-tone);
   background: var(--wc-entry-fill);

@@ -1,6 +1,6 @@
 import type { Bar, Bucket, CandleChange, CandleSummary, Change, ChangeValue, ChartState, Detail, Evidence,
   Inspection, Slot } from '../core/index.js'
-import { button, coverageNotes, duration, el, pressed, price, setText, slotBar, volumeText } from './format.js'
+import { button, coverageNotes, duration, el, pressed, price, setHidden, setText, slotBar, volumeText } from './format.js'
 import { drawStrip, rank, sides } from './strip.js'
 import type { ChartTime } from './time.js'
 
@@ -331,15 +331,21 @@ export class Inspector {
     this.seen.disabled = !pinned
     this.seen.title = pinned ? 'Show the original observations' : 'Pin to compare observations'
     this.now.disabled = !pinned
-    this.summary.dataset.changed = String(changes.length > 0)
-    if (seen && changes.length) {
+    // A sub-minute pin can gain or lose proof of the minute open without
+    // any observation inside the pin changing.
+    const openChanged = !!seen && seen.resolvedStarts?.size !== detail.now.resolvedStarts?.size
+    this.summary.dataset.changed = String(changes.length > 0 || openChanged)
+    if (seen && (changes.length || openChanged)) {
       const unit = base === 1000 ? 'second' : 'bar'
       const was = this.levelPanel && outcome(seen.inspection, base, this.quotes, this.zone).answer
       const now = this.levelPanel && outcome(detail.now.inspection, base, this.quotes, this.zone).answer
-      setText(this.summary, changes.length + ' changed ' + unit + (changes.length === 1 ? '' : 's') +
-        (this.quotes ? ' · OHLC and quote count ' : ' · OHLCV ') +
-        (sameBar(seen.bar, detail.now.bar) ? 'unchanged' : 'changed') +
-        (was !== now ? ' · ' + was + ' → ' + now : ''))
+      const summary = changes.length
+        ? changes.length + ' changed ' + unit + (changes.length === 1 ? '' : 's') +
+          (this.quotes ? ' · OHLC and quote count ' : ' · OHLCV ') +
+          (sameBar(seen.bar, detail.now.bar) ? 'unchanged' : 'changed')
+        : (detail.now.resolvedStarts?.size ? 'Minute open resolved' : 'Minute open now uncertain') +
+          ' · Pinned observations unchanged'
+      setText(this.summary, summary + (was !== now ? ' · ' + was + ' → ' + now : ''))
     } else setText(this.summary, pinned ? 'No changes since pinning' : '')
     this.listItems = items(detail, source, base, tick, this.quotes, this.zone, !!this.levelPanel)
     this.renderEvents()
@@ -390,7 +396,7 @@ export class Inspector {
   }
 
   private updateLevels(panel: LevelPanel, detail: Detail, source: Evidence, base: number): void {
-    const { seen, upper, lower, changes } = detail
+    const { seen, upper, lower } = detail
     const { inspection: order } = source
     const resolution = duration(base)
     const { answer, time } = outcome(order, base, this.quotes, this.zone)
@@ -399,7 +405,7 @@ export class Inspector {
     setText(panel.firstTime, time && time + ' ' + this.zone.label)
     // Describe the other version at the same levels, including edits after pinning.
     let comparison = ''
-    if (seen && changes.length) {
+    if (seen) {
       const other = outcome((this.asSeen ? detail.now : seen).inspection, base, this.quotes, this.zone)
       if (other.answer !== answer || other.time !== time) {
         comparison = (this.asSeen ? 'Now' : 'As seen') + ' · ' + other.answer + (other.time && ' at ' + other.time)
@@ -459,7 +465,7 @@ export class Inspector {
   }
 
   private showCandle(candle: CandleSummary | null, hover: boolean): void {
-    this.info.hidden = !candle
+    setHidden(this.info, !candle)
     if (!candle) {
       setText(this.displayChange, '')
       setText(this.observationChange, '')
@@ -516,12 +522,12 @@ export class Inspector {
     const hover = hoverMs !== undefined && hoverMs !== selected?.startMs && !detail?.seen
       ? this.state.candleAt(hoverMs) : null
     this.showCandle(hover ?? selected, !!hover && !!selected)
-    this.prompt.hidden = !!(hover || selected || detail)
+    setHidden(this.prompt, !!(hover || selected || detail))
     if (!detail) {
       const seconds = this.state.timeframeMs < 60_000
       const waiting = seconds && this.state.displayFrontierMs === null
-      if (this.key) this.key.hidden = waiting
-      if (this.missingMinutes) this.missingMinutes.hidden = seconds
+      if (this.key) setHidden(this.key, waiting)
+      if (this.missingMinutes) setHidden(this.missingMinutes, seconds)
       this.hint.classList.toggle('wc-partial-start', partialStart)
       if (partialStart) {
         setText(this.hint, 'Partial start · Waiting for the opening price.')
@@ -562,7 +568,7 @@ export class Inspector {
       const qualifier = hover || !selected
         ? zone.interval(detail.startMs, detail.endMs, this.state.displayFrontierMs ?? undefined) : ''
       setText(this.interval, qualifier)
-      if (this.interval.hidden !== !qualifier) this.interval.hidden = !qualifier
+      setHidden(this.interval, !qualifier)
     }
     this.pin.disabled = !detail.seen && !this.state.canPin
     const { baseMs: base, tickSize: tick } = this.state.series!
@@ -575,7 +581,6 @@ export class Inspector {
     if (zoneChanged || this.source !== source || detail !== this.detail ||
       this.asSeen !== (this.seen.getAttribute('aria-pressed') === 'true')) {
       this.sheet.hidden = false
-      this.prompt.hidden = true
       this.updateText(detail, source, base, tick)
       this.dirty = true
     }

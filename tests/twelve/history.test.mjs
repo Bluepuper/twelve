@@ -795,6 +795,29 @@ test('use a publication allowance, then share stale cache and refresh once on th
   assert.equal(calls.length, 3)
 })
 
+test('conflicting rows reject a whole refresh in either order and preserve the cached minutes', async t => {
+  for (const closes of [[103, 104], [104, 103]]) {
+    const { calls, join, setTime } = harness(t)
+    const first = join()
+    calls[0].resolve(response([row(at - minute), row(at - minute, { open: 101.01 })]))
+    await setImmediate()
+    const accepted = first.messages[0].data.bars
+    assert.equal(accepted.length, 1, 'equivalent cent prices deduplicate')
+
+    setTime(at + 3 * minute)
+    const second = join()
+    calls[1].resolve(response([row(at), ...closes.map(close => row(at - minute, { close }))]))
+    await setImmediate()
+    for (const viewer of [first, second]) {
+      assert.deepEqual(viewer.messages.at(-1), { type: 'history-error', code: 'invalid' })
+      assert.equal(viewer.closed, false)
+    }
+    const warm = join()
+    assert.deepEqual(warm.messages[0].data, { symbol, bars: accepted, stale: true })
+    assert.deepEqual(warm.messages[1], { type: 'history-error', code: 'invalid' })
+  }
+})
+
 test('rate limits are shared for five minutes without interrupting quotes', async t => {
   const { calls, sockets, join, setTime } = harness(t)
   const a = join()

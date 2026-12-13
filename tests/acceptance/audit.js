@@ -77,6 +77,9 @@ export function startAudit() {
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
   const host = document.querySelector('main')
   const weak = []
+  // Hosts can keep individual methods in a resize handler or cleanup queue.
+  // Keep those methods alive through GC without retaining the chart object.
+  const saved = []
   const count = resources(weak)
   let active, lateNotifications = 0
   async function mount() {
@@ -114,6 +117,7 @@ export function startAudit() {
     })
     await ready.promise
     chart.setRange(FOCUS - 49 * MINUTE, FOCUS + MINUTE)
+    chart.setEntryTiming(101, 99)
     chart.inspect(FOCUS, 101, 99)
     chart.pin()
     await frame()
@@ -125,15 +129,19 @@ export function startAudit() {
     await frame()
     if (width <= 320 || latest.width !== 320) throw new Error('Resize did not paint')
     const canvas = host.querySelector('canvas')
-    weak.push(new WeakRef(chart), new WeakRef(canvas), new WeakRef(host.querySelector('.wc-strip')),
-      new WeakRef(history.slots), new WeakRef(host.querySelector('.wc-range-summary')))
+    const { resize, destroy } = chart
+    saved.push(resize, destroy)
+    weak.push(new WeakRef(chart), new WeakRef(notify), new WeakRef(canvas), new WeakRef(host.querySelector('.wc-strip')),
+      new WeakRef(history.slots), new WeakRef(host.querySelector('.wc-range-summary')),
+      new WeakRef(host.querySelector('.wc-entry-cell')))
     const box = canvas.getBoundingClientRect()
     active = async () => {
       chart.resize() // Destroy with a pending draw, capture and long-press timer.
       const before = count()
       destroyed = true
       chart.destroy()
-      chart.destroy()
+      resize()
+      destroy()
       const immediate = count()
       await frame()
       lateInputs()
@@ -159,6 +167,7 @@ export function startAudit() {
       const alive = weak.filter(ref => ref.deref() !== undefined).length
       const checked = weak.length
       weak.length = 0
+      saved.length = 0
       return { alive, checked }
     },
   }

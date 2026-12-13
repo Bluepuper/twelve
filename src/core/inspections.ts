@@ -13,7 +13,8 @@ export function validateLevels(upper: number, lower: number, open: number, tickS
 }
 
 /** A later gap affects proof of a later touch, never proof of an earlier one. */
-function evaluate(slots: readonly Slot[], upper: number, lower: number, tickSize: number): Inspection {
+function evaluate(slots: readonly Slot[], upper: number, lower: number, tickSize: number,
+  resolvedStarts?: ReadonlySet<number>): Inspection {
   let gap = false
   let foundOpen = false
   let provisionalOpen = false
@@ -31,7 +32,7 @@ function evaluate(slots: readonly Slot[], upper: number, lower: number, tickSize
     if ('empty' in slot) continue
     // The provider can label all prices from a mid-minute join with :00.
     // An earlier crossing cannot be excluded from those prices alone.
-    if (slot.partialStart) gap = true
+    if (slot.partialStart && !resolvedStarts?.has(slot.startMs)) gap = true
     if (!foundOpen) {
       provisionalOpen = gap
       foundOpen = true
@@ -66,19 +67,21 @@ export function sameSlot(a: Slot, b: Slot): boolean {
   if ('empty' in a) return 'empty' in b
   if ('missing' in a) return 'missing' in b
   return 'open' in b && a.open === b.open && a.high === b.high && a.low === b.low
-    && a.close === b.close && a.volume === b.volume
+    && a.close === b.close && a.volume === b.volume && a.partialStart === b.partialStart
 }
 
 export function readEvidence(data: Data, startMs: number, endMs: number, upper: number, lower: number): Evidence {
   const slots: Slot[] = []
+  let resolvedStarts: Set<number> | undefined
   const { baseMs, tickSize } = data.series
   for (let t = startMs; t < endMs; t += baseMs) {
     // A truncated left boundary is unavailable coverage, never verified empty.
     const slot = data.read(t) ?? { startMs: t, missing: true }
-    // Store the flag as it applied to this copy of the evidence. A late
-    // earlier price or complete coverage can resolve it, history cannot.
+    // Preserve the received flag for slot comparisons. A backfill can
+    // resolve it without editing the original quote a second time.
     if ('open' in slot && slot.partialStart && !data.liveBucket(groupStart(t, MINUTE), MINUTE)?.partialStart) {
-      delete slot.partialStart
+      resolvedStarts ??= new Set()
+      resolvedStarts.add(t)
     }
     slots.push(slot)
   }
@@ -86,8 +89,9 @@ export function readEvidence(data: Data, startMs: number, endMs: number, upper: 
   const bar = bucket?.bar
   const evidence: Evidence = {
     slots, bar: bar ? { ...bar } : null, cursor: { ...data.cursor! },
-    inspection: evaluate(slots, upper, lower, tickSize),
+    inspection: evaluate(slots, upper, lower, tickSize, resolvedStarts),
   }
+  if (resolvedStarts) evidence.resolvedStarts = resolvedStarts
   if (bucket?.partialStart) evidence.partialStart = true
   return evidence
 }
@@ -107,7 +111,7 @@ export function refresh(data: Data, detail: Detail): Detail {
 
 export function reevaluate(detail: Detail, upper: number, lower: number, tickSize: number): Detail {
   const update = (source: Evidence): Evidence => ({
-    ...source, inspection: evaluate(source.slots, upper, lower, tickSize),
+    ...source, inspection: evaluate(source.slots, upper, lower, tickSize, source.resolvedStarts),
   })
   return { ...detail, upper, lower, seen: detail.seen && update(detail.seen), now: update(detail.now) }
 }

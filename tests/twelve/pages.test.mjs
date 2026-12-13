@@ -88,7 +88,7 @@ test('only a valid empty result or inclusive boundary means exhaustion', async t
     () => response([row(before + minute)]),
     () => response([row(before - minute), row(before - 2 * minute, { low: '12' })]),
     () => new Response(apiKey, { status: 502 }),
-    () => response([row(before)]),
+    () => response([row(before), row(before, { open: 10.01 })]),
     () => response([]),
   ]
   const page = await local(t, () => replies.shift()())
@@ -100,6 +100,23 @@ test('only a valid empty result or inclusive boundary means exhaustion', async t
   for (const cursor of [before, before, at - 31 * day]) {
     assert.deepEqual(await (await page(cursor)).json(), { symbol, bars: [] })
   }
+  assert.equal(replies.length, 0)
+})
+
+test('conflicting rows never enter the page cache and a later valid response can recover', async t => {
+  const valid = row(before - minute)
+  const boundary = [row(before), row(before, { high: 12 })]
+  const replies = [
+    response([valid, { ...valid, high: 12 }]),
+    response(boundary),
+    response([...boundary, valid, { ...valid, high: 11 }]),
+  ]
+  const page = await local(t, () => replies.shift())
+  assert.equal((await page()).status, 502)
+  assert.equal((await page()).status, 502, 'a conflicting boundary cannot prove exhaustion')
+  const { bars } = await (await page()).json()
+  assert.equal(bars.length, 1)
+  assert.equal(bars[0].high, 11)
   assert.equal(replies.length, 0)
 })
 
