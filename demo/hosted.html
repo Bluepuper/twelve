@@ -7,6 +7,8 @@
   <title>Which came first? · Twelve Data</title>
   <link href="./dist/chart.css" rel="stylesheet">
   <link href="./demo.css" rel="stylesheet">
+  <link rel="modulepreload" href="./quotes.js">
+  <link rel="modulepreload" href="./dist/chart.js">
   <script type="module" src="./hosted.js"></script>
 </head>
 <body>
@@ -55,7 +57,21 @@
         <span id="market-notice" role="status">Checking live BTC/USD availability.</span>
       </div>
     </section>
-    <div id="chart"></div>
+    <div id="chart">
+      <div id="chart-preview" class="wc-chart wc-quotes" aria-hidden="true" inert>
+        <div class="wc-stage">
+          <div class="wc-primary">
+            <div class="wc-toolbar">
+              <strong class="wc-symbol">BTC/USD</strong>
+              <div class="wc-segment"></div>
+              <div class="wc-reading"></div>
+            </div>
+            <div class="wc-main wc-waiting"></div>
+          </div>
+          <div class="wc-range-panel"></div>
+        </div>
+      </div>
+    </div>
     <footer class="guide" id="guide" hidden>
       <div class="gestures">
         <span>Drag to pan</span><span>Scroll or pinch to zoom</span>

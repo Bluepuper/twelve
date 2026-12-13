@@ -130,6 +130,14 @@ h1 strong { font-weight: 650; }
 .coverage { gap: 6px; color: #935908; font-weight: 650; font-size: 13px; }
 #market-notice { max-width: 52ch; font-size: 13px; text-wrap: pretty; }
 
+/* Reserve the toolbar while the chart modules download. */
+#chart-preview .wc-symbol { display: flex; align-items: center; min-height: 34px; }
+#chart-preview .wc-segment { min-width: min(206px, 90cqw); min-height: 35px; }
+@media (pointer: coarse) {
+  #chart-preview .wc-symbol { min-height: 40px; }
+  #chart-preview .wc-segment { min-height: 46px; }
+}
+
 .wc-quotes .wc-primary { position: relative; }
 .history-loader {
   position: absolute;

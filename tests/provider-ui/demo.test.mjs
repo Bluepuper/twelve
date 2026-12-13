@@ -5,6 +5,7 @@ import { chromium } from 'playwright'
 import { startServer } from '../../server/server.mjs'
 import { assertLayout, button, reading } from '../acceptance/interactions.mjs'
 import { renderedCandles, renderedCoverage } from './candles.mjs'
+import { assertChartUnmoved, inspectEmptyChart } from './startup.mjs'
 
 const key = 'provider-ui-injected-value'
 const minute = Date.parse('2025-05-01T10:42:00Z') / 1000
@@ -99,6 +100,44 @@ const historyBar = (offset, open, high, low, close) => ({
 const historyResponse = values => Response.json({
   status: 'ok', meta: { symbol: 'BTC/USD', interval: '1min', exchange_timezone: 'UTC' }, values,
 })
+
+for (const phone of [false, true]) {
+  test('the local chart paints before configuration and keeps its place on ' + (phone ? 'phone' : 'desktop'),
+    { timeout }, async t => {
+      const config = Promise.withResolvers()
+      const history = Promise.withResolvers()
+      let checks = 0
+      const { page, next, subscriptions, connections, historyRequests } = await setup(t, {
+        phone,
+        fetchHistory: () => history.promise,
+        beforeOpen: page => page.route('**/config', async route => {
+          checks++
+          await config.promise
+          await route.continue()
+        }),
+      })
+      const canvas = page.locator('canvas.wc-main')
+      let loading
+      try {
+        await until(() => checks === 1)
+        loading = await inspectEmptyChart(page)
+        assert.deepEqual(connections, [])
+        assert.deepEqual(subscriptions, [])
+        assert.deepEqual(historyRequests, [])
+      } finally {
+        config.resolve()
+      }
+
+      await next()
+      await assertChartUnmoved(page, loading)
+      assert.deepEqual(await renderedCandles(canvas), [])
+      history.resolve(historyResponse([historyBar(-1, 100000, 100007, 99998, 100005)]))
+      await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+      assert.deepEqual((await renderedCandles(canvas)).map(candle => candle.color), ['up'])
+      await assertChartUnmoved(page, loading)
+      assert.equal(checks, 1)
+    })
+}
 
 test('closed REST candles paint before any quote and stay interactive until provider time advances', { timeout }, async t => {
   const { page, next, historyRequests, connections, frameTypes } = await setup(t, {

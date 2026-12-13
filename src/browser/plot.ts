@@ -1,6 +1,6 @@
 import { priceRange, priceStep, priceY, timeX, xTime, yPrice } from '../core/index.js'
 import type { Bar, Bucket, ChartState, Range } from '../core/index.js'
-import { badge, bold, candle, clamp, font, gapBand, line, palette, surface, type Surface } from './canvas.js'
+import { badge, bold, candle, clamp, font, gapBand, line, palette, surface } from './canvas.js'
 import { clock, dayLabel, price } from './format.js'
 
 export type PointerMark = { x: number, y: number } | { timeMs: number, located?: boolean }
@@ -12,27 +12,15 @@ export type Reading = {
 const { grid, axis, accent, ink, up, down } = palette
 
 /** No numeric axes until a closed source bar establishes the scale. */
-function waitingForHistory({ ctx, width, height }: Surface, message: string): void {
-  const x = Math.round(width / 2)
-  const y = Math.round(height / 2) - 17
+function waitingForHistory(ctx: CanvasRenderingContext2D, w: number, h: number, message: string): void {
   ctx.save()
-  ctx.fillStyle = '#edf3ff'
-  ctx.beginPath()
-  ctx.arc(x, y, 24, 0, 2 * Math.PI)
-  ctx.fill()
-  ctx.lineWidth = 2
-  ctx.lineCap = 'round'
-  ctx.strokeStyle = accent
-  ctx.beginPath()
-  ctx.arc(x, y, 11, 0, 2 * Math.PI)
-  ctx.moveTo(x, y - 6)
-  ctx.lineTo(x, y)
-  ctx.lineTo(x + 4, y + 2.5)
-  ctx.stroke()
+  ctx.font = '500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif'
+  const width = Math.min(w, ctx.measureText(message).width + 20)
+  ctx.fillStyle = '#fff'
+  ctx.fillRect((w - width) / 2, h / 2 - 13, width, 26)
   ctx.textAlign = 'center'
-  ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif'
-  ctx.fillStyle = ink
-  ctx.fillText(message, x, y + 48, Math.max(1, width - 20))
+  ctx.fillStyle = axis
+  ctx.fillText(message, w / 2, h / 2, Math.max(1, width - 20))
   ctx.restore()
 }
 
@@ -107,8 +95,8 @@ export class Plot {
     const w = this.plotWidth = Math.max(1, width - Math.max(this.gutter, width < 480 ? 66 : 78))
     const h = this.plotHeight = Math.max(1, height - 37)
     if (waiting) {
-      waitingForHistory(s, seconds ? 'Waiting for observed seconds'
-        : state.status.state === 'stale' ? 'Waiting for a connection' : 'Loading chart…')
+      waitingForHistory(ctx, w, h, seconds ? 'Waiting for observed seconds'
+        : state.status.state === 'stale' ? 'Waiting for a connection' : 'Waiting for prices…')
       return {
         info: undefined,
         metrics: { width, height, plotWidth: w, plotHeight: h, visibleCount: 0, ...range, ...view },

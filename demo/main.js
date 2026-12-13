@@ -13,7 +13,7 @@ const checkConnection = mountLiveDemo({
     unconfigured: 'Run npm run setup:key in the terminal, then restart the demo.',
     subscription: 'Subscription declined. Check the API key and BTC/USD streaming access.',
   },
-  onAvailable() {
+  onStart() {
     setup.hidden = true
   },
   onUnavailable(configured) {

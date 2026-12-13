@@ -2,32 +2,35 @@ import { init } from '../dist/chart.js'
 import { mountQuotePrice } from './quote-price.js'
 import { historyPager, QUOTES, streamConnection } from './reference-feed.js'
 
-export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onAvailable, onUnavailable, messages }) {
+export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onStart, onUnavailable, messages }) {
   const element = id => document.getElementById(id)
   const status = element('connection')
   const notice = element('market-notice')
   const guide = element('guide')
   const retry = element('retry')
   let loading
-  let unmount
+  let session
 
   function leave() {
     loading?.abort()
-    unmount?.()
-    unmount = undefined
+    session?.destroy()
+    session = undefined
+    element('quote-price').textContent = '—'
+    element('quote-time').textContent = 'Awaiting a price'
   }
 
   async function start() {
     leave()
     loading = new AbortController()
     const { signal } = loading
-    guide.hidden = retry.hidden = true
+    onStart?.()
+    element('market').hidden = guide.hidden = false
+    retry.hidden = true
     element('disconnect').hidden = element('reconnect').hidden = element('fresh').hidden = true
     status.dataset.state = 'loading'
     status.textContent = 'Connecting'
     notice.textContent = 'Checking live BTC/USD availability.'
-    element('quote-price').textContent = '—'
-    element('quote-time').textContent = 'Awaiting a price'
+    session = mountQuotes(element, endpoint, messages)
 
     let configured
     try {
@@ -43,10 +46,10 @@ export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onAvailable
 
     if (signal.aborted) return
     if (configured) {
-      onAvailable?.()
-      element('market').hidden = guide.hidden = false
-      unmount = mountQuotes(element, endpoint, messages)
+      session.connect()
     } else {
+      leave()
+      guide.hidden = true
       status.dataset.state = 'stale'
       status.textContent = 'Unavailable'
       if (onUnavailable) onUnavailable(configured)
@@ -57,10 +60,11 @@ export function mountLiveDemo({ endpoint, configEndpoint = endpoint, onAvailable
     }
   }
 
-  retry.addEventListener('click', () => { if (!unmount) start() })
+  retry.addEventListener('click', () => { if (!session) start() })
   element('fresh').addEventListener('click', start)
   window.addEventListener('pagehide', leave)
   window.addEventListener('pageshow', event => { if (event.persisted) start() })
+  element('chart-preview')?.remove()
   start()
   return start
 }
@@ -138,6 +142,7 @@ function mountQuotes(element, endpoint, overrides) {
   })
 
   function sync() {
+    if (!input) return
     disconnect.hidden = offline || stopped
     retry.hidden = !stopped
     reconnect.hidden = !offline
@@ -159,7 +164,8 @@ function mountQuotes(element, endpoint, overrides) {
   const connection = streamConnection(QUOTES, {
     endpoint,
     setSeries(series) {
-      input = chart.setSeries(series)
+      input = initialInput ?? chart.setSeries(series)
+      initialInput = undefined
       return input
     },
     history(stale) {
@@ -245,20 +251,25 @@ function mountQuotes(element, endpoint, overrides) {
       connection.destroy()
     },
   })
+  // Establish the symbol and initial fit now. Only a configured feed may
+  // use this handle, and subsequent connections each get a fresh one.
+  let initialInput = chart.setSeries(QUOTES)
   host.querySelector('.wc-primary').append(historyLoader)
   function resume() {
     stopped = offline = false
     problem = ''
-    sync()
     connection.start()
-  }
-  disconnect.addEventListener('click', () => {
-    offline = true
-    connection.disconnect()
     sync()
-  }, { signal })
-  reconnect.addEventListener('click', resume, { signal })
-  retry.addEventListener('click', resume, { signal })
-  resume()
-  return () => chart.destroy()
+  }
+  function connect() {
+    disconnect.addEventListener('click', () => {
+      offline = true
+      connection.disconnect()
+      sync()
+    }, { signal })
+    reconnect.addEventListener('click', resume, { signal })
+    retry.addEventListener('click', resume, { signal })
+    resume()
+  }
+  return { connect, destroy: chart.destroy }
 }

@@ -4,6 +4,7 @@ import test from 'node:test'
 import { chromium } from 'playwright'
 import { assertLayout, button } from '../acceptance/interactions.mjs'
 import { renderedCandles } from '../provider-ui/candles.mjs'
+import { assertChartUnmoved, inspectEmptyChart } from '../provider-ui/startup.mjs'
 
 const { outputDirectory, headers } = JSON.parse(await readFile('vercel.json', 'utf8'))
 const siteHeaders = Object.fromEntries(headers[0].headers.map(({ key, value }) => [key, value]))
@@ -42,7 +43,7 @@ async function hosted(t, options, config) {
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   // Serve the actual build with its deployment headers. Only the configuration
   // response and same-origin WebSocket are supplied by the test.
-  await page.route('**/*', route => {
+  await page.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
     const file = url.pathname.slice(1) || 'index.html'
@@ -52,7 +53,7 @@ async function hosted(t, options, config) {
         return route.fulfill({
           contentType: 'application/json',
           headers: { 'Cache-Control': 'no-store' },
-          ...config(),
+          ...await config(),
         })
       }
       if (assets.has(file)) return route.fulfill({ path: outputDirectory + '/' + file, headers: siteHeaders })
@@ -105,6 +106,33 @@ for (const [device, options] of Object.entries({
   desktop: { viewport: { width: 1280, height: 900 } },
   phone: { viewport: { width: 320, height: 800 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
 })) {
+  test('the hosted chart paints before configuration and keeps its place on ' + device, { timeout: 20_000 }, async t => {
+    const config = Promise.withResolvers()
+    const site = await hosted(t, options, () => config.promise)
+    const { page } = site
+    await page.goto(origin)
+
+    const canvas = page.locator('canvas.wc-main')
+    let loading
+    try {
+      loading = await inspectEmptyChart(page)
+      assert.equal(site.checks(), 1)
+      assert.deepEqual(site.sockets, [])
+    } finally {
+      config.resolve({ json: { twelveData: true } })
+    }
+
+    const send = await site.nextSocket()
+    await assertChartUnmoved(page, loading)
+    assert.deepEqual(await renderedCandles(canvas), [])
+    send({ type: 'minutes', data: { symbol, stale: false, bars: published } })
+    await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+    assert.deepEqual((await renderedCandles(canvas)).map(candle => candle.color), ['up', 'down', 'up'])
+    await assertChartUnmoved(page, loading)
+    assert.equal(site.checks(), 1)
+    assert.deepEqual(site.errors, [])
+  })
+
   test('live configuration, quotes and history on ' + device, { timeout: 20_000 }, async t => {
     let configured = false
     const site = await hosted(t, options, () => ({ json: { twelveData: configured } }))
