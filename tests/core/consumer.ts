@@ -1,5 +1,6 @@
 // Compile an actual consumer against the published package entry and declarations.
-import { init, type Chart, type ChartWithMinutes, type ChartWithRange, type Input, type RangeSummary } from 'which-came-first'
+import { init, type BreakoutAttempt, type BreakoutDirection, type BreakoutSummary, type Chart, type ChartWithBreakout,
+  type ChartWithMinutes, type ChartWithRange, type Input, type RangeSummary } from 'which-came-first'
 
 const host = document.createElement('div')
 const chart = init(host, {
@@ -24,11 +25,18 @@ const legacyChart: Chart = { ...chart, setSeries: () => legacyInput }
 const existingChart: Chart = chart
 const withMinutes: ChartWithMinutes = chart
 const withRange: ChartWithRange = chart
+const withBreakout: ChartWithBreakout = chart
 if (minutesAccepted) {
   withMinutes.resize()
   withRange.setRange(-60_000, 0)
   const summary: RangeSummary | null = chart.getRange()
   if (summary) host.dataset.range = String(summary.coverage.priced)
+  const direction: BreakoutDirection = 'down'
+  withBreakout.setBreakout(100, direction)
+  const result: BreakoutSummary | null = chart.getBreakout()
+  const first: BreakoutAttempt | undefined = result?.attempts[0]
+  if (first) host.dataset.outcome = first.outcome
+  chart.clearBreakout()
   legacyChart.resize()
   existingChart.goLive()
 }

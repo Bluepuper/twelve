@@ -1,4 +1,5 @@
 import type { ChartState, PricePoint, RangeGap, RangeSummary } from '../core/index.js'
+import { BreakoutPanel } from './breakout-panel.js'
 import { button, coverageNotes, duration, el, pressed, price, setText, volumeText } from './format.js'
 import type { Gestures } from './gestures.js'
 import type { ChartTime } from './time.js'
@@ -9,6 +10,7 @@ const gapName = {
   missing: 'Missing', partial: 'Partial', expired: 'Expired', forming: 'Forming', empty: 'Verified empty',
 }
 type Location = { timeMs: number, price?: number, close?: boolean }
+let rangePanelId = 0
 
 /** Keep the panel mounted. A stream update can change a value while the user
  * has a navigation button focused or is choosing a replacement interval. */
@@ -34,6 +36,7 @@ export class RangePanel {
   private readonly volume: HTMLElement
   private readonly sources: HTMLElement
   private readonly gaps: HTMLElement
+  private readonly breakout: BreakoutPanel
   private current: RangeSummary | null = null
   private zone!: ChartTime
   private frontierDay?: number
@@ -63,33 +66,39 @@ export class RangePanel {
     }
     const summary = this.summary = el(rail, 'div', 'wc-range-summary')
     summary.hidden = true
-    const head = el(summary, 'div', 'wc-range-head')
-    this.time = el(head, 'strong', 'wc-range-time')
+    const measurement = el(summary, 'section', 'wc-range-measurement')
+    const head = el(measurement, 'div', 'wc-range-head')
+    el(head, 'h2', 'wc-range-heading', 'Range')
     button(head, 'clear-range', 'Clear range').addEventListener('click', clear, { signal })
-    const metrics = el(summary, 'div', 'wc-range-metrics')
+    this.time = el(measurement, 'div', 'wc-range-time')
+    const metrics = el(measurement, 'div', 'wc-range-metrics')
     const change = el(metrics, 'div')
     el(change, 'span', '', 'Return')
     this.result = el(change, 'strong', 'wc-return')
     const loss = el(metrics, 'div')
     this.drawdownLabel = el(loss, 'span')
     this.decline = el(loss, 'strong', 'wc-drawdown')
-    this.endpoints = el(summary, 'div', 'wc-endpoints')
-    const points = el(summary, 'div', 'wc-range-points')
-    this.peak = button(points, 'locate-peak', '')
-    this.trough = button(points, 'locate-trough', '')
-    this.recovery = button(summary, 'locate-recovery', '')
-    this.coverage = el(summary, 'div', 'wc-range-coverage')
-    this.notes = el(summary, 'div', 'wc-range-notes')
-    this.more = button(summary, 'range-details', 'More details')
-    this.details = el(summary, 'div', 'wc-range-details')
+    this.endpoints = el(measurement, 'div', 'wc-endpoints')
+    const status = el(measurement, 'div', 'wc-range-status')
+    this.coverage = el(status, 'div', 'wc-range-coverage')
+    this.more = button(status, 'range-details', 'More details')
+    this.notes = el(status, 'div', 'wc-range-notes')
+    this.details = el(measurement, 'div', 'wc-range-details')
+    this.details.id = 'wc-range-details-' + ++rangePanelId
+    this.more.setAttribute('aria-controls', this.details.id)
     this.expand(false)
     this.more.addEventListener('click', () => this.expand(this.details.hidden), { signal })
+    const points = el(this.details, 'div', 'wc-range-points')
+    this.peak = button(points, 'locate-peak', '')
+    this.trough = button(points, 'locate-trough', '')
+    this.recovery = button(this.details, 'locate-recovery', '')
     const extremes = el(this.details, 'div', 'wc-range-points')
     this.high = button(extremes, 'locate-high', '')
     this.low = button(extremes, 'locate-low', '')
     this.volume = el(this.details, 'div', 'wc-range-volume')
     this.sources = el(this.details, 'div')
     this.gaps = el(this.details, 'div', 'wc-range-gaps')
+    this.breakout = new BreakoutPanel(summary, state, signal)
     summary.addEventListener('click', event => {
       const target = (event.target as HTMLElement).closest('button')
       const point = target && this.locations.get(target)
@@ -198,6 +207,7 @@ export class RangePanel {
   }
 
   render(zone: ChartTime): void {
+    this.breakout.render(zone)
     const { rangeMode, previewMs } = this.gestures
     const { range, rangeDraftMs: first, series, minuteFrontierMs } = this.state
     const frontierDay = minuteFrontierMs === null ? undefined : zone.dayNumber(minuteFrontierMs - 1)

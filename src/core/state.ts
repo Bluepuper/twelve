@@ -1,10 +1,12 @@
+import { breakout } from './breakout.js'
 import { capture, captureSnapshot, Changes, observationChange } from './changes.js'
-import { Data, DAY, DURATIONS, validSeries, type Update } from './data.js'
+import { Data, DAY, DURATIONS, priceFromTicks, ticks, validSeries, type Update } from './data.js'
 import { copyInspection, readEvidence, reevaluate, refresh, validateLevels } from './inspections.js'
 import { boundary, copyRange, measure, MINUTE, readCandle } from './measure.js'
 import { clampView, groupStart, zoomView } from './scales.js'
 import type {
-  Bucket, CandleSummary, ChartOptions, Detail, Inspection, RangeReason, RangeSummary, Series, SeriesInput, Status, Viewport,
+  BreakoutDirection, BreakoutSummary, Bucket, CandleSummary, ChartOptions, Detail, Inspection, Range, RangeReason, RangeSummary,
+  Series, SeriesInput, Status, Viewport,
 } from './types.js'
 
 function validateTimeframe(ms: number, series: Series | null): void {
@@ -44,6 +46,8 @@ export class ChartState {
   #changes = new Changes()
   #range: RangeSummary | null = null
   #rangeDraftMs: number | null = null
+  #breakout: BreakoutSummary | null = null
+  #breakoutSelectionMs: number | null = null
   #earliestMs = Infinity
   #coveredFromMs = 0
   #generation = 0
@@ -84,6 +88,8 @@ export class ChartState {
   }
   get range(): RangeSummary | null { return this.#range }
   get rangeDraftMs(): number | null { return this.#rangeDraftMs }
+  get breakout(): BreakoutSummary | null { return this.#breakout }
+  get breakoutSelectionMs(): number | null { return this.#breakoutSelectionMs }
   get candle(): CandleSummary | null {
     if (this.#candleCache === undefined) {
       const detail = this.#detail
@@ -115,6 +121,7 @@ export class ChartState {
       this.#selectedMs = this.#rangeDraftMs = null
       this.#candleCache = undefined
       this.#range = null
+      this.#replaceBreakout(null)
       this.#earliestMs = Infinity
       this.#detail = null
       this.#secondsZoomMs = null
@@ -189,7 +196,7 @@ export class ChartState {
         this.#prunePages()
         this.#earliestMs = Math.min(this.#earliestMs, this.minuteFirstMs!)
         this.#candleCache = undefined
-        const reason = this.#range && this.#range.startMs < beforeMs && this.#range.endMs > beforeMs - DAY
+        const reason = this.#range && this.#contextStart() < beforeMs && this.#range.endMs > beforeMs - DAY
           ? this.#refreshRange(first) : null
         this.#changed()
         if (reason && valid()) this.#notifyRange(reason)
@@ -245,22 +252,31 @@ export class ChartState {
     this.#options.onRangeChange?.(this.getRange(), reason)
   }
 
+  // The preceding close can change the first approach without changing
+  // any measurement inside the interval. Protect its page and track edits.
+  #contextStart(): number {
+    return this.#range!.startMs - (this.#breakout ? MINUTE : 0)
+  }
+
   #refreshRange(oldFirst: number | null, update?: Update, oldEnd?: number | null): RangeReason | null {
     if (!this.#range) return null
     const { startMs, endMs } = this.#range
     const first = this.minuteFirstMs!
     if (endMs <= first) {
       this.#range = null
+      this.#replaceBreakout(null)
       return 'expired'
     }
     if (update) {
+      const from = this.#contextStart()
       const t = update.touchedMs
-      const touched = t !== undefined && startMs <= t && t < endMs
-      const advanced = oldEnd !== this.frontierMs && oldEnd! < endMs && this.frontierMs! > startMs
-      const trimmed = oldFirst !== first && first > startMs
-      const expired = update.expiredFromMs !== undefined && update.expiredFromMs < endMs && this.liveFirstMs! > startMs
+      const touched = t !== undefined && from <= t && t < endMs
+      const advanced = oldEnd !== this.frontierMs && oldEnd! < endMs && this.frontierMs! > from
+      const trimmed = oldFirst !== first && first > from
+      const expired = update.expiredFromMs !== undefined && update.expiredFromMs < endMs && this.liveFirstMs! > from
       if (!touched && !advanced && !trimmed && !expired) return null
     }
+    this.#refreshBreakout()
     const next = measure(this.#data!, startMs, endMs, !!this.#options.quoteStream, this.#earliestMs)
     // The measured fields can stay identical even when the order of hits reverses.
     if (JSON.stringify(next) === JSON.stringify(this.#range)) return null
@@ -280,6 +296,7 @@ export class ChartState {
     }
     this.#range = measure(this.#data!, startMs, endMs, !!this.#options.quoteStream, this.#earliestMs)
     this.#rangeDraftMs = null
+    this.#refreshBreakout()
     this.#prunePages()
     this.#changed()
     this.#notifyRange('set')
@@ -292,6 +309,7 @@ export class ChartState {
     if (!active && this.#rangeDraftMs === null) return
     this.#rangeDraftMs = null
     this.#range = null
+    this.#replaceBreakout(null)
     this.#prunePages()
     this.#changed()
     if (active) this.#notifyRange('clear')
@@ -301,6 +319,63 @@ export class ChartState {
     if (ms !== null) boundary(ms, this.#data)
     if (ms === this.#rangeDraftMs) return
     this.#rangeDraftMs = ms
+    this.#prunePages()
+    this.#changed()
+  }
+
+  defaultBreakoutLevel(): number | null {
+    const { low, high } = this.#range ?? {}
+    if (!low || !high) return null
+    const tick = this.series!.tickSize
+    return priceFromTicks(Math.round((ticks(low.price, tick)! + ticks(high.price, tick)!) / 2), tick)
+  }
+
+  #replaceBreakout(next: BreakoutSummary | null): void {
+    this.#breakout = next
+    if (!next?.attempts.some(attempt => attempt.startMs === this.#breakoutSelectionMs)) {
+      this.#breakoutSelectionMs = next?.attempts[0]?.startMs ?? null
+    }
+  }
+
+  #refreshBreakout(): void {
+    if (!this.#breakout) return
+    const { level, direction } = this.#breakout
+    this.#replaceBreakout(breakout(this.#data!, this.#range!, level, direction))
+  }
+
+  setBreakout(level: number, direction: BreakoutDirection = 'up'): void {
+    if (!this.#range) throw new RangeError('Choose a range before testing a breakout.')
+    if (level === this.#breakout?.level && direction === this.#breakout?.direction) return
+    this.#replaceBreakout(breakout(this.#data!, this.#range, level, direction))
+    this.#changed()
+  }
+
+  dragBreakout(price: number, { min, max }: Range): void {
+    if (!this.#breakout) return
+    const tick = this.series!.tickSize
+    let units = Math.round(Math.max(min, Math.min(max, price)) / tick)
+    // Padding is fractional. Round inward at an edge so the line stays
+    // grabbable even when the nearest tick falls just outside the plot.
+    const nearest = priceFromTicks(units, tick)
+    if (nearest < min) units++
+    if (nearest > max) units--
+    if (Number.isSafeInteger(units)) this.setBreakout(priceFromTicks(units, tick), this.#breakout.direction)
+  }
+
+  getBreakout(): BreakoutSummary | null {
+    const result = this.#breakout
+    return result && { ...result, attempts: result.attempts.map(attempt => ({ ...attempt })) }
+  }
+
+  selectBreakout(startMs: number): void {
+    if (startMs === this.#breakoutSelectionMs || !this.#breakout?.attempts.some(a => a.startMs === startMs)) return
+    this.#breakoutSelectionMs = startMs
+    this.#changed()
+  }
+
+  clearBreakout(): void {
+    if (!this.#breakout) return
+    this.#replaceBreakout(null)
     this.#prunePages()
     this.#changed()
   }
@@ -426,7 +501,7 @@ export class ChartState {
   #prunePages(): void {
     if (!this.#data?.pages.overCapacity) return
     const keep = []
-    if (this.#range) keep.push({ first: this.#range.startMs, end: this.#range.endMs })
+    if (this.#range) keep.push({ first: this.#contextStart(), end: this.#range.endMs })
     if (this.#selectedMs !== null) keep.push({ first: this.#selectedMs, end: this.#selectedMs + this.#timeframeMs })
     if (this.#rangeDraftMs !== null) keep.push({ first: this.#rangeDraftMs, end: this.#rangeDraftMs + 1 })
     this.#data.pages.prune(this.#view, keep)
@@ -554,6 +629,7 @@ export class ChartState {
       this.#data = null
       this.#changes = new Changes()
       this.#range = this.#detail = null
+      this.#replaceBreakout(null)
       this.#rangeDraftMs = this.#selectedMs = null
       this.#candleCache = undefined
     }

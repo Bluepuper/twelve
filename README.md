@@ -60,11 +60,21 @@ If a published candle arrives after you pin sparse quotes, the range uses the pu
 ## Measure and inspect
 
 1. Choose **Range** and click or tap two boundaries in either order. Both snap to whole UTC minutes, including on a 15m chart. With the plot focused, use the arrow keys to step through minutes and Enter to set each boundary. Escape cancels a draft.
-2. Read return, drawdown and price coverage. Open range details and select an extreme, peak, trough, recovery or gap to locate it on the chart. Pan, zoom or switch timeframes to examine the same interval. **Go live** resumes following the latest prices.
+2. Read return, drawdown and price coverage. Open **More details** and select an extreme, peak, trough, recovery or gap to locate it on the chart. Pan, zoom or switch timeframes to examine the same interval. **Go live** resumes following the latest prices.
 3. Hover, tap or use the arrow keys and Enter to inspect a candle or gap. Read its time bounds, OHLC, coverage and latest accepted change. A closed live candle with received observations also supports upper and lower levels for the first-hit comparison.
 4. Choose **Pin** to save the observations and levels. Compare **As seen** and **Now** at the same levels. If you edit them, **Restore levels** brings back the pinned values. Use **Release candle** or **Clear range** to clear either selection independently.
 
 Drag to pan or pinch to zoom on touch screens. With the canvas focused, use `+` and `−` to zoom, Page Up or Page Down to pan and End to follow live prices.
+
+### Test a breakout
+
+After choosing a **Range**, turn on **Breakouts** in the range panel. The line starts halfway between the range high and low, rounded to the nearest tick. Drag it vertically or edit **Level** and press Enter. Choose **Up** or **Down** and use **?** to see the rules for that direction.
+
+Select a marker to see the attempt number, minute and outcome below the counts. Use the previous and next buttons to step through attempts, including markers that overlap.
+
+For **Up**, an **approach** starts when the previous minute closed below the level and the current high reaches it. A close strictly above confirms the attempt. It **held** if that close and the next two minute closes all finished above the level. **Down** reverses the rule, using the low and closes below the level. A close exactly on the line fails either test.
+
+The counts always use one-minute prices. **Pending** means the cutoff came before the hold could be decided. **Unknown** means decisive evidence is missing. Switching candle widths keeps the analysis and any candle pin. On seconds charts, use the panel to inspect attempts because minute bars cannot establish a crossing second.
 
 ### Read the coverage
 
@@ -116,6 +126,8 @@ export function mountHistory(host, history) {
 ```
 
 Use `chart.getRange()` to read a copy of the measurement. Ratios are fractions. Call `chart.clearRange()` to clear it independently of a candle pin and `chart.destroy()` on unmount. For full streaming, retries and paging, see the [quote host](demo/quotes.js) and [engine contract](docs/engine.md).
+
+With a range selected, call `chart.setBreakout(level, 'up')` or `chart.setBreakout(level, 'down')` with a price aligned to the series tick. `chart.getBreakout()` returns a copy of the counts and [individual attempts](docs/engine.md#breakout-analysis). `chart.clearBreakout()` removes the analysis and keeps the range.
 
 ### Library guide
 

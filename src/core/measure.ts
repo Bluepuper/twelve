@@ -109,7 +109,7 @@ export function readCandle(data: Data, startMs: number, duration: number, quotes
 
 // Stop on the first price or unavailable slot. Verified empties can precede
 // the first price or follow the last without making that endpoint provisional.
-function endpoint(data: Data, minute: Bucket, open: boolean): number | null {
+export function endpoint(data: Data, minute: Bucket, open: boolean): number | null {
   const value = open ? minute.bar!.open : minute.bar!.close
   if (minute.history || minute.state === 'complete') return value
   const { baseMs } = data.series

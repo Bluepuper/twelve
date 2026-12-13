@@ -1,6 +1,7 @@
 import { priceRange, priceStep, priceY, timeX, xTime, yPrice } from '../core/index.js'
 import type { Bar, Bucket, ChartState, Range } from '../core/index.js'
 import { badge, bold, candle, clamp, font, gapBand, line, palette, surface } from './canvas.js'
+import { BreakoutLine } from './breakout-line.js'
 import { price } from './format.js'
 import type { ChartTime } from './time.js'
 
@@ -51,18 +52,23 @@ function reading(bucket: Bucket): Reading {
 export class Plot {
   plotWidth = 0
   plotHeight = 0
+  readonly breakoutLine = new BreakoutLine()
   private range?: Range
   private gutter = 0
 
   constructor(readonly canvas: HTMLCanvasElement, private picker: HTMLElement, private quotes = false) {}
 
   reset(): void {
+    this.breakoutLine.reset()
     this.range = undefined
     this.gutter = 0
     this.plotWidth = this.plotHeight = 0
   }
 
+  get priceScale(): Range | undefined { return this.range }
+
   draw(state: ChartState, dpr: number, zone: ChartTime, mark: PointerMark | null, holdRange: boolean, guide?: Guide) {
+    this.breakoutLine.reset()
     const tf = state.timeframeMs
     const seconds = tf < 60_000
     const waiting = (this.quotes || seconds) && state.displayFrontierMs === null
@@ -169,6 +175,10 @@ export class Plot {
     const cursorX = labelX(cross?.x ?? guideX)
     const axisY = (y: number) => clamp(y, 12, h - 12)
     const lastY = last === null ? -Infinity : axisY(py(last))
+    const breakout = state.breakout
+    const levelY = !breakout || breakout.level > range.max ? -Infinity
+      : breakout.level < range.min ? Infinity : clamp(py(breakout.level), 0, h)
+    const levelLabelY = breakout ? axisY(levelY) : -Infinity
     ctx.textAlign = 'center'
     // A sparse series can have just one quote candle, between widely spaced
     // ticks on a phone. Reserve its timestamp until an inspection takes over.
@@ -199,7 +209,8 @@ export class Plot {
       const y = py(p)
       if (y < 8 || y > h - 8) continue
       line(ctx, 0, y, w, y, grid)
-      if (Math.abs(y - lastY) < 23 || (cross && Math.abs(y - axisY(cross.y)) < 23)) continue
+      if (Math.abs(y - lastY) < 23 || Math.abs(y - levelLabelY) < 23
+        || (cross && Math.abs(y - axisY(cross.y)) < 23)) continue
       ctx.fillStyle = axis
       ctx.fillText(fmt(p), rightX, y)
     }
@@ -250,6 +261,7 @@ export class Plot {
         ctx.fillRect(x - 2, 0, 4, 10)
       }
     }
+    if (breakout) this.breakoutLine.draw(ctx, state, levelY, w, h)
     if (state.rangeDraftMs !== null) {
       const first = tx(state.rangeDraftMs)
       line(ctx, first, 0, first, h, accent)
@@ -273,9 +285,15 @@ export class Plot {
     }
     ctx.restore()
     ctx.font = bold
-    if (last !== null && (!cross || Math.abs(lastY - axisY(cross.y)) > 23)) {
+    if (last !== null && Math.abs(lastY - levelLabelY) > 23 && (!cross || Math.abs(lastY - axisY(cross.y)) > 23)) {
       const prefix = last > range.max ? '↑' : last < range.min ? '↓' : ''
       badge(ctx, prefix + fmt(last), rightX, lastY, ink, '#fff', width - w - 9)
+    }
+    if (breakout && (!cross || Math.abs(levelLabelY - axisY(cross.y)) > 23)) {
+      const prefix = levelY < 0 ? '↑' : levelY > h ? '↓' : ''
+      const value = prefix + fmt(breakout.level)
+      const label = ctx.measureText(value).width <= width - w - 17 ? value : prefix + 'Level'
+      badge(ctx, label, rightX, levelLabelY, palette.lower, '#fff', width - w - 9)
     }
     if (detail && selected && ((!cross && !showGuide) || Math.abs(selX - cursorX) >= timeWidth)) {
       badge(ctx, selectedTime, selX, bottomY, accent, '#fff', timeWidth)

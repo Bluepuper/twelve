@@ -1,5 +1,5 @@
 import { ChartState, DURATIONS } from './core/index.js'
-import type { ChartWithRange, ChartOptions, Series, Status } from './core/index.js'
+import type { ChartWithBreakout, ChartOptions, Series, Status } from './core/index.js'
 import { button, duration, el, precision, pressed, price, setText } from './browser/format.js'
 import { ChartTime } from './browser/time.js'
 import { timeZonePicker } from './browser/timezone.js'
@@ -8,14 +8,15 @@ import { Gestures } from './browser/gestures.js'
 import { Inspector } from './browser/inspector.js'
 import { RangePanel } from './browser/range.js'
 
-export type { Bar, CandleChange, CandleSummary, ChangeValue, Chart, ChartOptions, ChartWithMinutes,
+export type { Bar, BreakoutAttempt, BreakoutDirection, BreakoutSummary, CandleChange, CandleSummary, ChangeValue,
+  Chart, ChartOptions, ChartWithBreakout, ChartWithMinutes,
   ChartWithRange, Coverage, Cursor, Drawdown, DrawMetrics, Hit, Input, Inspection, MinuteBar, MinuteHistory, MinutePage,
   Mutation, PageResult, PricePoint, RangeGap, RangeReason, RangeSummary, Series, SeriesInput, Slot, Snapshot, Status,
   UtcOffset, VolumeSummary } from './core/index.js'
 export { formatTimestamp, utcOffsetLabel } from './browser/time.js'
 
 /** Mount one autonomous chart. The host owns transport and includes chart.css once. */
-export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
+export function init(host: HTMLElement, options: ChartOptions): ChartWithBreakout {
   const win = host.ownerDocument.defaultView!
   const controller = new win.AbortController()
   const { signal } = controller
@@ -308,6 +309,9 @@ export function init(host: HTMLElement, options: ChartOptions): ChartWithRange {
     },
     getRange: () => state.getRange(),
     clearRange,
+    setBreakout: (level, direction) => state.setBreakout(level, direction),
+    getBreakout: () => state.getBreakout(),
+    clearBreakout: () => state.clearBreakout(),
     pin: () => state.pin(),
     clearPin() {
       state.clearPin()

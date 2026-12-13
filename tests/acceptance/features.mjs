@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { FOCUS, MINUTE, SECOND, TIE } from '../fixtures/minutes.mjs'
+import { breakoutFeatures } from './breakout.mjs'
 import { action, answer, assertLayout, assertVersion, button, expectedBar, fixture, ink as fixtureInk,
   labelsFit, pin, read, reading, screenshot, stable } from './interactions.mjs'
 import { marker } from './mobile.mjs'
@@ -21,13 +22,18 @@ async function assertBounds(page, start = rangeStart, end = rangeEnd) {
   assert.match(await panelText(summary(page)), new RegExp(clock(start) + '.*' + clock(end) + '\\s+UTC'))
 }
 
-async function assertReferenceRange(page) {
+async function assertRangeHeadline(page) {
   await assertBounds(page)
+  const headline = summary(page)
+  assert.match(await panelText(headline.locator('.wc-return:visible')), /\b0\.00%/)
+  assert.match(await panelText(headline.locator('.wc-drawdown:visible')), /[−-]1\.79%/)
+  assert.match(await panelText(headline.locator('.wc-range-coverage:visible')), /50\s*\/\s*50 minutes with prices/)
+  assert.match(await panelText(headline.locator('.wc-endpoints:visible')), /100\.30\s*[^\d]{1,10}\s*100\.30/)
+}
+
+async function assertReferenceRange(page) {
+  await assertRangeHeadline(page)
   const text = await panelText(summary(page))
-  assert.match(text, /\b0\.00%/)
-  assert.match(text, /[−-]1\.79%/)
-  assert.match(text, /50\s*\/\s*50 minutes with prices/)
-  assert.match(text, /100\.30\s*[^\d]{1,10}\s*100\.30/)
   assert.match(text, /\b101\.40\b/)
   assert.match(text, /\b98\.60\b/)
   assert.match(text, /\b7,?320\b/)
@@ -141,7 +147,15 @@ export async function rangeFeatures(page, name) {
   await answer(page, 'upper')
   const observed = await observePlot(page)
   const overlay = await measureRange(page, observed, touch)
-  await showDetails(page, activate)
+  const details = action(page, 'range-details')
+  const jumps = ['locate-peak', 'locate-trough', 'locate-recovery'].map(name => action(page, name))
+  assert.equal(await details.getAttribute('aria-expanded'), 'false')
+  await assertRangeHeadline(page)
+  for (const jump of jumps) await jump.waitFor({ state: 'hidden' })
+  await assertLayout(page)
+  await showDetails(page, touch ? activate : locator => locator.press('Enter'))
+  assert.equal(await details.getAttribute('aria-expanded'), 'true')
+  for (const jump of jumps) await jump.waitFor()
   const baseline = await assertReferenceRange(page)
   await assertLayout(page)
   if (!touch) {
@@ -170,6 +184,16 @@ export async function rangeFeatures(page, name) {
   await answer(page, 'upper')
   await activate(button(page, 'Pin'))
   await pin(page)
+  const beforeCollapse = await read(api)
+  await activate(details)
+  assert.equal(await details.getAttribute('aria-expanded'), 'false')
+  for (const jump of jumps) await jump.waitFor({ state: 'hidden' })
+  await assertRangeHeadline(page)
+  await pin(page)
+  stable(beforeCollapse, await read(api))
+  await showDetails(page, activate)
+  await pin(page)
+  stable(beforeCollapse, await read(api))
   for (const minutes of [5, 15, 1]) {
     await timeframe(page, minutes, activate)
     await pin(page)
@@ -225,8 +249,9 @@ export async function rangeFeatures(page, name) {
   await activate(button(page, 'Clear range'))
   await page.locator('.wc-chart[data-range=false]').waitFor()
   await pin(page)
+  const breakout = await breakoutFeatures(page, name, touch)
   return { measuredBy: touch ? 'touch' : 'mouse and keyboard', overlayCssPx: overlay, afterResize: true,
-    utcWindow: '09:53–10:43', beforeAndAfter: baseline, candle: expectedBar, markerX, lowerDotX, sharedAxes: true }
+    utcWindow: '09:53–10:43', beforeAndAfter: baseline, candle: expectedBar, markerX, lowerDotX, sharedAxes: true, breakout }
 }
 
 export async function rangeRecovery(page, name) {
@@ -357,6 +382,7 @@ export async function rangeCorrection(page) {
   await stepTo(page, clock(end))
   await page.keyboard.press('Enter')
   await assertBounds(page, start, end)
+  await showDetails(page)
   const drawdown = summary(page).locator('.wc-drawdown')
   const recovery = action(page, 'locate-recovery')
   const latest = page.locator('.wc-latest')

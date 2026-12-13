@@ -4,6 +4,57 @@ import { init } from '../../dist/chart.js'
 import { createReplay } from '../fixtures/history.mjs'
 import { FOCUS, MINUTE, SECOND, SERIES, TIE, correction, minute } from '../fixtures/minutes.mjs'
 
+const BREAKOUT_START = FOCUS - 42 * MINUTE
+
+export async function mountBreakout() {
+  const replay = createReplay().snapshot()
+  const pinStart = BREAKOUT_START - 2 * MINUTE
+  const slots = replay.slots.filter(slot => slot.startMs >= pinStart)
+  const bars = []
+  for (let i = 0; i < slots.length; i += MINUTE / SECOND) {
+    const minute = slots.slice(i, i + MINUTE / SECOND)
+    bars.push({ startMs: minute[0].startMs, open: minute[0].open, close: minute.at(-1).close,
+      high: Math.max(...minute.map(slot => slot.high)), low: Math.min(...minute.map(slot => slot.low)) })
+  }
+  let metrics
+  const chart = init(document.querySelector('main'), { timeframeMs: 15 * MINUTE, onDraw(m) { metrics = m } })
+  const input = chart.setSeries(SERIES)
+  // Keep seconds for the separate candle pin. The range and its predecessor
+  // use only the published minute equivalents of the original replay.
+  const snapshot = { ...replay, fromMs: pinStart, closedBeforeMs: pinStart + MINUTE, slots: slots.slice(0, MINUTE / SECOND) }
+  const history = { symbol: SERIES.symbol, bars, stale: false }
+  if (!input.setMinutes(history) || !input.setHistory(snapshot)) throw new Error('Breakout fixture rejected')
+  chart.setTimeframe(MINUTE)
+  chart.inspect(pinStart, 101, 99)
+  async function read() {
+    await frame()
+    await frame()
+    return { ...metrics }
+  }
+  await read()
+  return {
+    read,
+    async measure() { chart.setRange(BREAKOUT_START, replay.closedBeforeMs); return read() },
+    async raiseContextHigh() {
+      // Outside the range so the replay outcomes stay the same. This makes
+      // the top of the padded price scale round up to a tick outside it.
+      const accepted = input.setMinutes({ ...history, bars: bars.map(bar =>
+        bar.startMs === BREAKOUT_START - MINUTE ? { ...bar, high: 101.42 } : bar) })
+      return { accepted, metrics: await read() }
+    },
+    async removeMinute(startMs) {
+      const accepted = input.setMinutes({ ...history, bars: bars.filter(bar => bar.startMs !== startMs) })
+      return { accepted, metrics: await read() }
+    },
+    async rejectRecovery() {
+      input.disconnected()
+      const next = chart.setSeries(SERIES)
+      const accepted = next.setHistory({ ...snapshot, fromMs: snapshot.slots[1].startMs, slots: snapshot.slots.slice(1) })
+      return { accepted, metrics: await read() }
+    },
+  }
+}
+
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
 
 // Observe the real Canvas calls on these two surfaces only. Retain one frame's

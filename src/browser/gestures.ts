@@ -1,5 +1,6 @@
-import { timeX, xTime } from '../core/index.js'
+import { timeX, xTime, yPrice } from '../core/index.js'
 import type { ChartState } from '../core/index.js'
+import type { LineHit } from './breakout-line.js'
 import type { Plot, PointerMark } from './plot.js'
 import { clamp } from './canvas.js'
 
@@ -11,7 +12,8 @@ export class Gestures {
   mark: PointerMark | null = null
   rangeMode = false
   private points = new Map<number, Point>()
-  private mode: 'pending' | 'drag' | 'pinch' | 'hold' = 'pending'
+  private mode: 'pending' | 'drag' | 'pinch' | 'hold' | 'level' = 'pending'
+  private line: LineHit | null = null
   private start: Point = { x: 0, y: 0 }
   private longPress?: number
   private wheeling?: number
@@ -29,6 +31,7 @@ export class Gestures {
     canvas.addEventListener('pointercancel', this.cancel, { signal })
     canvas.addEventListener('lostpointercapture', this.cancel, { signal })
     canvas.addEventListener('pointerleave', e => {
+      if (!this.points.size) this.canvas.classList.remove('wc-level-drag')
       if (!this.points.size && e.pointerType !== 'touch') this.clearMark()
     }, { signal })
     canvas.addEventListener('contextmenu', e => e.preventDefault(), { signal })
@@ -57,6 +60,8 @@ export class Gestures {
   }
 
   setRangeMode(enabled: boolean): void {
+    if (this.line) this.reset()
+    this.canvas.classList.remove('wc-level-drag')
     this.rangeMode = enabled
     this.state.setRangeDraft(null)
     this.clearMark()
@@ -111,6 +116,17 @@ export class Gestures {
     return Math.floor(xTime(x, this.state.viewport, this.plot.plotWidth) / duration) * duration
   }
 
+  private hitLine(p: Point, touch: boolean): LineHit | null {
+    if (this.rangeMode || !this.state.breakout) return null
+    return this.plot.breakoutLine.hit(p.x, p.y, touch)
+  }
+
+  private dragLevel(p: Point): void {
+    const { priceScale, plotHeight } = this.plot
+    if (!this.line || !priceScale || !plotHeight) return
+    this.state.dragBreakout(yPrice(p.y - this.line.offset, priceScale, plotHeight), priceScale)
+  }
+
   private down = (event: PointerEvent) => {
     const p = this.point(event)
     if (!this.inside(p) || event.button !== 0 || this.points.size >= 2) return
@@ -119,11 +135,19 @@ export class Gestures {
     this.start = p
     this.stopPress()
     if (this.points.size === 2) {
+      this.line = null
+      this.canvas.classList.remove('wc-level-drag')
       this.mode = 'pinch'
       this.clearMark()
       return
     }
     this.mode = 'pending'
+    this.line = this.hitLine(p, event.pointerType !== 'mouse')
+    this.canvas.classList.toggle('wc-level-drag', !!this.line)
+    if (this.line) {
+      this.clearMark()
+      return
+    }
     if (this.rangeMode) {
       this.mark = p
       this.repaint()
@@ -145,7 +169,10 @@ export class Gestures {
     const last = this.points.get(event.pointerId)
     if (!last) {
       if (this.points.size || event.pointerType === 'touch') return
-      if (!this.inside(p)) { this.clearMark(); return }
+      const inside = this.inside(p)
+      const line = inside && this.hitLine(p, false)
+      this.canvas.classList.toggle('wc-level-drag', !!line)
+      if (!inside || line) { this.clearMark(); return }
       this.mark = p
       this.repaint()
       return
@@ -160,6 +187,8 @@ export class Gestures {
       const distance = Math.hypot(other.x - p.x, other.y - p.y)
       if (Math.min(oldDistance, distance) < 2) return
       this.state.zoom((other.x + last.x) / 2, (other.x + p.x) / 2, oldDistance / distance, w)
+    } else if (this.mode === 'level') {
+      this.dragLevel(p)
     } else if (this.mode === 'hold') {
       this.mark = p
       this.repaint()
@@ -167,6 +196,14 @@ export class Gestures {
       const pending = this.mode === 'pending'
       if (pending && Math.hypot(p.x - this.start.x, p.y - this.start.y) < 4) return
       this.stopPress()
+      // Keep horizontal pan and two-finger zoom available on the line.
+      if (pending && this.line && Math.abs(p.y - this.start.y) >= Math.abs(p.x - this.start.x)) {
+        this.mode = 'level'
+        this.dragLevel(p)
+        return
+      }
+      this.line = null
+      this.canvas.classList.remove('wc-level-drag')
       this.mode = 'drag'
       this.mark = null
       this.canvas.classList.add('wc-dragging')
@@ -178,7 +215,10 @@ export class Gestures {
     const p = this.point(event)
     const tap = (this.mode === 'pending' || (this.rangeMode && this.mode === 'hold')) &&
       this.points.has(event.pointerId) && this.inside(p)
-    if (tap) {
+    if (this.mode === 'level' && this.points.has(event.pointerId)) this.dragLevel(p)
+    if (tap && this.line && this.line.startMs !== null) {
+      this.state.selectBreakout(this.line.startMs)
+    } else if (tap) {
       this.mark = p
       this.choose(this.previewMs ?? this.bucketTime(p.x))
     }
@@ -189,6 +229,8 @@ export class Gestures {
     if (!this.points.delete(event.pointerId)) return
     this.stopPress()
     this.release(event.pointerId)
+    this.line = null
+    this.canvas.classList.remove('wc-level-drag')
     if (this.points.size) this.mode = 'drag'
     else {
       this.mode = 'pending'
@@ -297,8 +339,9 @@ export class Gestures {
     this.wheeling = undefined
     for (const id of this.points.keys()) this.release(id)
     this.points.clear()
+    this.line = null
     this.mode = 'pending'
-    this.canvas.classList.remove('wc-dragging')
+    this.canvas.classList.remove('wc-dragging', 'wc-level-drag')
     this.clearMark()
   }
 }

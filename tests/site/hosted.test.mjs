@@ -225,6 +225,36 @@ for (const [device, options] of Object.entries({
   })
 }
 
+test('a published close before the range can change a breakout without changing the measured move', { timeout: 15_000 }, async t => {
+  const site = await hosted(t, {}, () => ({ json: { twelveData: true } }))
+  const { page } = site
+  await page.goto(origin)
+  const send = await site.nextSocket()
+  const history = bars => send({ type: 'minutes', data: { symbol, stale: false, bars } })
+  history(published)
+  await page.locator('.wc-quality').filter({ hasText: /^History$/ }).waitFor()
+  await site.click('Range')
+  const canvas = page.locator('.wc-main')
+  for (const key of ['End', 'Enter', 'ArrowLeft', 'Enter']) await canvas.press(key)
+  await page.locator('.wc-range-time').filter({ hasText: '10:41–10:42 UTC' }).waitFor()
+  const endpoints = page.locator('.wc-endpoints')
+  const move = await endpoints.innerText()
+  await page.locator('[data-action=breakout]').click()
+  const level = page.getByLabel('Breakout level', { exact: true })
+  await level.fill('94125')
+  await level.press('Enter')
+  await page.locator('.wc-breakout-reading').filter({ hasText: /pending/i }).waitFor()
+  assert.equal(await page.locator('.wc-confirmed').innerText(), '1')
+
+  // The prior close moves from below to exactly on the line. A cached
+  // result keyed only by the range summary would still report an approach.
+  history(published.with(1, { ...published[1], close: 94_125 }))
+  await page.locator('.wc-approaches').filter({ hasText: /^0$/ }).waitFor()
+  assert.equal(await endpoints.innerText(), move)
+  assert.equal(site.sockets.length, 1)
+  assert.deepEqual(site.errors, [])
+})
+
 test('second charts wait for a closed observation and reuse the live connection', { timeout: 15_000 }, async t => {
   const site = await hosted(t, {}, () => ({ json: { twelveData: true } }))
   const { page } = site

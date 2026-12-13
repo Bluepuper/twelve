@@ -11,7 +11,7 @@ The browser layer owns Canvas 2D, text measurement, gestures, resize observation
 ## Consumer contract
 
 ```ts
-import type { RangeReason, RangeSummary, UtcOffset } from 'which-came-first'
+import type { BreakoutDirection, BreakoutSummary, RangeReason, RangeSummary, UtcOffset } from 'which-came-first'
 
 type Bar = { open: number, high: number, low: number, close: number, volume: number }
 type Slot = { startMs: number } & (Bar | { empty: true } | { missing: true })
@@ -51,6 +51,9 @@ declare function init(host: HTMLElement, options: {
   setRange(startMs: number, endMs: number): void
   getRange(): RangeSummary | null
   clearRange(): void
+  setBreakout(level: number, direction?: BreakoutDirection): void
+  getBreakout(): BreakoutSummary | null
+  clearBreakout(): void
   inspect(startMs: number, upper: number, lower: number): Inspection
   setTimeframe(ms: number): void
   pin(): void
@@ -66,7 +69,7 @@ type SeriesInput = Input & Required<Pick<Input, 'setMinutes'>> & {
 
 The live host calls `setSeries` with `BTC/USD`, a one-second base and a one-cent tick. `openQuotes` returns an idempotent disposer immediately and routes minute history, immediate quote prices, closed snapshots and later mutations to separate callbacks. The callbacks apply data through the handle for that connection. The host uses `onResync` to stop an obsolete connection before making a new one. [Quote host](../demo/quotes.js) · [Quote adapter](../demo/reference-feed.js)
 
-Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and both selections. Changing any of them clears data, draft, measurement, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithRange`, which extends `ChartWithMinutes`, and returns a `SeriesInput` with `setMinutes` and `setMinutePage`.
+Each `setSeries` returns a handle scoped to one connection. Rebinding the same symbol, base and tick size preserves the stale view and selections. Changing any of them clears data, draft, measurement, breakout analysis, candle selection and change records. Invalidated handles ignore callbacks and reject new data. The concrete chart from `init` exposes `ChartWithBreakout`, which extends `ChartWithRange`. Its `setSeries` returns a `SeriesInput` with `setMinutes` and `setMinutePage`.
 
 ## Display time zone
 
@@ -156,6 +159,24 @@ The measurement is independent of the candle selection, displayed timeframe, fol
 | `drawdown.recovery` | The first subsequent known close at or above the selected peak gives `recovered`. Its time minus the peak time is **Peak to recovery**. A missing or provisional close after the trough before recovery gives `unknown`, even if a later close qualifies. Verified empty minutes add elapsed time without uncertainty. `none` means no recovery in range. Zero drawdown uses `not-needed`. |
 
 For example, minute closes of 100, 120, 90, 115 and 120 lose 25% from the second close to the third. Correcting 90 to 96 reduces this to 20%. In both cases the fifth close recovers, three minutes after the peak and two after the trough. A close-based metric cannot measure an excursion entirely within a minute.
+
+## Breakout analysis
+
+Call `chart.setBreakout(level, direction)` after setting a range. The direction defaults to `'up'`. A missing range, invalid direction or price off the series tick raises `RangeError` and leaves the previous result intact. `chart.clearBreakout()` keeps the range and candle pin. Clearing or losing the range also clears its analysis.
+
+The chart evaluates one reconciled bar per closed UTC minute in `[startMs, endMs)`. It reads the minute immediately before the range only for its close. An attempt's `startMs` identifies the minute that reached the level. Its marker represents that whole minute. No crossing time within the minute or execution price is inferred.
+
+| Count | Up | Down |
+| --- | --- | --- |
+| `approaches` | Previous close < level and current high ≥ level | Previous close > level and current low ≤ level |
+| `confirmed` | Approach closes > level | Approach closes < level |
+| `held` | Confirmation and the next two consecutive closes are all > level | Confirmation and the next two consecutive closes are all < level |
+
+`chart.getBreakout()` returns `null` when inactive or a detached summary with the range bounds, level, direction, these nested counts, `unknownMinutes` and chronological `attempts`. A missing preceding close cannot be replaced by an earlier close. `unknownMinutes` counts minutes where an approach is possible but unproven. Such minutes are excluded from the approach count. An observed extreme can prove a reach even in a partial minute. The close must satisfy the same endpoint rules as a range close.
+
+Each proven attempt reports `confirmed` as `true`, `false` or `null` if the close is uncertain. Its `outcome` distinguishes `unconfirmed`, `failed` after confirmation, and `held`. A confirmed attempt still waiting for closes at the cutoff is `pending`. Missing decisive evidence yields `unknown`. A known close on or across the line in the wrong direction rules out a hold even if the other follow-up close is missing.
+
+Changing the displayed timeframe leaves the one-minute calculation intact. Accepted corrections can change an attempt even when the range totals stay the same. Selecting a marker leaves the viewport and candle selection alone. Rejected recovery retains the last accepted analysis.
 
 ## Aggregation and inspections
 

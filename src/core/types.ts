@@ -136,6 +136,26 @@ export type RangeSummary = {
   stale: boolean
 }
 export type RangeReason = 'set' | 'update' | 'clear' | 'expired' | 'series'
+export type BreakoutDirection = 'up' | 'down'
+export type BreakoutAttempt = {
+  /** Opening UTC boundary of the approach minute, never a time within it. */
+  startMs: number
+  /** Null when the reach is observed but the close is unproven. */
+  confirmed: boolean | null
+  outcome: 'unconfirmed' | 'failed' | 'held' | 'unknown' | 'pending'
+}
+export type BreakoutSummary = {
+  startMs: number
+  endMs: number
+  level: number
+  direction: BreakoutDirection
+  approaches: number
+  confirmed: number
+  held: number
+  /** Additional closed minutes in which missing evidence could hide an approach. */
+  unknownMinutes: number
+  attempts: BreakoutAttempt[]
+}
 export type ChangeValue = (Omit<Bar, 'volume'> & { volume: number | null }) | 'empty' | 'missing'
 export type CandleChange = {
   /** Representative source interval, earliest by UTC for simultaneous changes. */
@@ -198,4 +218,10 @@ export type ChartWithRange = ChartWithMinutes & {
   setRange(startMs: number, endMs: number): void
   getRange(): RangeSummary | null
   clearRange(): void
+}
+export type ChartWithBreakout = ChartWithRange & {
+  /** Test a tick-aligned level over the current range. Defaults to upward breaks. */
+  setBreakout(level: number, direction?: BreakoutDirection): void
+  getBreakout(): BreakoutSummary | null
+  clearBreakout(): void
 }
